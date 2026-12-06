@@ -6,37 +6,44 @@ SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SOURCE_DIR/_utils.sh"
 
 # Print the branch list for fzf: "<label>: <name>\t<type>\t<name>"
+# Most recently committed branches first; the current branch (nothing to
+# switch to) is the last local one. No subprocess per branch: a repository can
+# have thousands of remote branches, and the list is rebuilt after each delete.
 _switch_list_branches() {
-  local current base="" base_ref merged="" name remote_name local_names
+  local current base="" base_ref merged="" name remote_name local_names remote_names nl=$'\n'
   current=$(gb_current_branch) || current=""
   if base=$(gb_base_branch 2>/dev/null); then
     base_ref=$(gb_base_ref "$base")
     merged=$(git for-each-ref --merged "$base_ref" --format='%(refname:lstrip=2)' refs/heads 2>/dev/null)
   fi
+  merged="$nl$merged$nl"
 
-  local_names=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads)
+  local_names=$(git for-each-ref --sort=-committerdate --format='%(refname:lstrip=2)' refs/heads)
   while IFS= read -r name; do
-    [[ -z "$name" ]] && continue
-    if [[ "$name" != "$current" && "$name" != "$base" ]] && printf '%s\n' "$merged" | grep -qxF -- "$name"; then
+    [[ -z "$name" || "$name" == "$current" ]] && continue
+    if [[ "$name" != "$base" && "$merged" == *"$nl$name$nl"* ]]; then
       printf 'merged: %s\tlocal\t%s\n' "$name" "$name"
     else
       printf 'local: %s\tlocal\t%s\n' "$name" "$name"
     fi
   done <<< "$local_names"
+  [[ -n "$current" ]] && printf 'local: %s\tlocal\t%s\n' "$current" "$current"
 
   # Remote branches without a local branch of the same name
   local printed_spacer=false
+  local_names="$nl$local_names$nl"
+  remote_names=$(git for-each-ref --sort=-committerdate --format='%(refname:lstrip=2)' refs/remotes)
   while IFS= read -r name; do
     # Skip symbolic refs like "origin" (origin/HEAD)
     [[ -z "$name" || "$name" != */* || "$name" == */HEAD ]] && continue
     remote_name="${name#*/}"
-    printf '%s\n' "$local_names" | grep -qxF -- "$remote_name" && continue
+    [[ "$local_names" == *"$nl$remote_name$nl"* ]] && continue
     if [[ "$printed_spacer" == false ]]; then
       printf '─────────────────────────────\tspacer\t\n'
       printed_spacer=true
     fi
     printf 'remote: %s\tremote\t%s\n' "$name" "$name"
-  done < <(git for-each-ref --format='%(refname:lstrip=2)' refs/remotes)
+  done <<< "$remote_names"
 }
 
 # Fetch one branch from the remote ("<name>" or "<remote>/<name>").
@@ -75,8 +82,17 @@ _switch_delete_branch() {
   fi
 
   gb_confirm --strict "Delete local branch '$name'?" n || return 0
-  if git branch -d "$name" >/dev/null 2>&1; then
+  # LC_ALL=C: the English message is matched below
+  local out
+  if out=$(LC_ALL=C git branch -d "$name" 2>&1); then
     print_success "Deleted $name"
+    return 0
+  fi
+  # Not about unmerged commits (e.g. checked out in another worktree): forcing won't help
+  if [[ "$out" != *"not fully merged"* ]]; then
+    print_error "Could not delete '$name':"
+    printf '%s\n' "$out" | gb_sanitize | sed 's/^/    /' >&2
+    _switch_pause
     return 0
   fi
 
@@ -114,21 +130,25 @@ switch() {
     -h|--help)
       gb_help << 'EOF'
 Usage: switch [FILTER...]
+       switch -
 
 Select a git branch using fzf and switch to it.
 
 Arguments:
   FILTER...     Optional search words to pre-fill fzf (joined with spaces).
                 Switches directly on an exact branch name, or if exactly
-                one branch name contains them. A branch that is not known
-                locally is fetched from the remote first.
+                one branch name contains them. If no known branch matches,
+                or FILTER is a name with a '/' that is not known locally,
+                the branch is looked up on the remote first.
+  -             Switch back to the previous branch (like 'git switch -')
 
 Options:
   -h, --help    Show this help message
 
 Behavior:
   - Lists local branches ("merged:" = fully merged into the base branch)
-    and remote branches that have no local branch yet
+    and remote branches that have no local branch yet, each with the most
+    recently committed first
   - For remote branches, creates a local tracking branch
   - After switching, offers to fast-forward if the branch is behind its upstream
 
@@ -142,6 +162,7 @@ Examples:
   $ switch
   $ switch captcha
   $ switch LOVE-123
+  $ switch -
 
 Requirements:
   - Must be in a git repository
@@ -151,6 +172,18 @@ EOF
       return 0
       ;;
   esac
+
+  # Back to the previous branch
+  if [[ $# -eq 1 && "$1" == "-" ]]; then
+    require_git_repo || return 1
+    if ! git switch -; then
+      print_error "Could not switch to the previous branch."
+      return 1
+    fi
+    print_success "Switched to branch: $(gb_current_branch)"
+    gb_offer_fast_forward
+    return
+  fi
 
   # Branch names never start with '-': anything like that is a mistyped option
   local arg
@@ -187,8 +220,18 @@ EOF
     fi
     [[ -n "$selected" ]] && print_info "Exact match found, switching directly..."
   fi
-  # Not in the list: it may be a branch that was pushed since the last fetch
-  if [[ -n "$filter" && -z "$selected" ]] && _switch_fetch_branch "$filter"; then
+  # Branches whose name contains the filter
+  local matches="" match_count=0
+  if [[ -n "$filter" && -z "$selected" ]]; then
+    matches=$(printf '%s\n' "$branch_list" |
+      awk -F'\t' -v f="$filter" 'BEGIN { f = tolower(f) } $2 != "spacer" && index(tolower($3), f)')
+    [[ -n "$matches" ]] && match_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
+  fi
+  # It may be a branch that was pushed since the last fetch. Asking the remote
+  # takes a moment, so only when nothing known matches, or the filter looks
+  # like a whole branch name ("feature/x") rather than a search word.
+  if [[ -n "$filter" && -z "$selected" ]] && [[ "$match_count" == "0" || "$filter" == */* ]] &&
+     _switch_fetch_branch "$filter"; then
     local remote name
     remote=$(gb_remote)
     name="${filter#"$remote"/}"
@@ -199,12 +242,6 @@ EOF
     [[ -n "$selected" ]] && print_info "Found on $remote, switching directly..."
   fi
   if [[ -n "$filter" && -z "$selected" ]]; then
-    local matches match_count
-    matches=$(printf '%s\n' "$branch_list" | awk -F'\t' '$2 != "spacer"' |
-      while IFS= read -r line; do
-        printf '%s\n' "$line" | cut -f3 | grep -qiF -- "$filter" && printf '%s\n' "$line"
-      done)
-    match_count=$(printf '%s' "$matches" | grep -c . || true)
     if [[ "$match_count" == "1" ]]; then
       selected="$matches"
       print_info "Single match found, switching directly..."

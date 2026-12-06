@@ -150,3 +150,62 @@ setup() {
     [[ "$output" == *"No branch selected."* ]] || false
     [ -z "$(git for-each-ref refs/remotes/origin/feature/does-not-exist)" ]
 }
+
+@test "branches are listed with the most recent commit first, the current branch last" {
+    git switch --quiet -c feature/older
+    commit_file o.txt "o" "older" "2021-01-01T00:00:00"
+    git switch --quiet -c feature/newer main
+    commit_file n.txt "n" "newer" "2031-01-01T00:00:00"
+    git push --quiet origin feature/newer:feature/remote-newest 2>/dev/null
+    git switch --quiet main
+    git fetch --quiet origin
+    run gb switch --list-branches
+    local locals remotes
+    locals=$(printf '%s\n' "$output" | awk -F'\t' '$2 == "local" { print $3 }')
+    [ "$(printf '%s\n' "$locals" | head -n 1)" = "feature/newer" ]
+    [ "$(printf '%s\n' "$locals" | tail -n 2 | head -n 1)" = "feature/older" ]
+    [ "$(printf '%s\n' "$locals" | tail -n 1)" = "main" ]
+    remotes=$(printf '%s\n' "$output" | awk -F'\t' '$2 == "remote" { print $3 }')
+    [ "$(printf '%s\n' "$remotes" | head -n 1)" = "origin/feature/remote-newest" ]
+}
+
+@test "switch - goes back to the previous branch" {
+    git switch --quiet feature/alpha
+    git switch --quiet feature/beta
+    run gb switch -
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/alpha" ]
+    [ ! -e "$FZF_STUB_LOG" ]
+
+    run gb switch -x
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Unknown option: -x"* ]]
+}
+
+@test "a search word that matches known branches doesn't ask the remote" {
+    GIT_TRACE="$BATS_TEST_TMPDIR/trace" run gb switch alpha
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/alpha" ]
+    ! grep -q 'git fetch' "$BATS_TEST_TMPDIR/trace"
+
+    # Several matches: the picker opens with the word, still without the remote
+    git switch --quiet main
+    GIT_TRACE="$BATS_TEST_TMPDIR/trace2" run gb switch feature
+    fzf_args | grep -qx -- '--query=feature'
+    ! grep -q 'git fetch' "$BATS_TEST_TMPDIR/trace2"
+}
+
+@test "the filter matches branch names regardless of case" {
+    run gb switch ALPHA
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/alpha" ]
+}
+
+@test "Del on a branch checked out in another worktree shows git's reason" {
+    git worktree add --quiet "$BATS_TEST_TMPDIR/wt" feature/alpha
+    run gb_input 'y\n\n' switch --delete-branch $'merged: feature/alpha\tlocal\tfeature/alpha'
+    [[ "$output" == *"Could not delete 'feature/alpha'"* ]] || false
+    [[ "$output" == *"worktree"* ]] || false
+    [[ "$output" != *"Force-delete"* ]] || false
+    git show-ref --verify --quiet refs/heads/feature/alpha
+}
