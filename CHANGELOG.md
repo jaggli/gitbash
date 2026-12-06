@@ -1,5 +1,26 @@
 # gitbash
 
+## 3.3.0
+
+### Minor Changes
+
+- 8d0a4f0: `create` reads the issue key from more links (Jira `/issues/KEY`, and the first `KEY-123` in the URL of other trackers such as Linear); a link without a key no longer ends up in the branch name. Titles longer than 60 characters are cut at a word. New `-n|--no-issue` takes all words as the title, for a first word like `utf-8` that looks like an issue key.
+- 8d0a4f0: Settings in the environment win over the config files, so `GITBASH_BASE_BRANCH=develop update` works for a single run. Before, any config file that set the key (also to an empty value, as `gitbash --config` writes) silently won. Empty variables are ignored, and branches protected by a repository's `.gitbashrc` stay protected.
+- 8d0a4f0: `pr` detects the hosting service from the remote's host name instead of the whole URL: a GitHub repository named `gitlab-runner-config` no longer gets a GitLab link. New setting `GITBASH_HOSTING` (`auto`, `github`, `gitlab`, `bitbucket`, `azure`) for a self-hosted GitLab on a name without "gitlab" in it. With `GITBASH_BASE_BRANCH` set, the create page targets that branch instead of the repository's default.
+- 00ec523: `switch` lists the most recently committed branches first (the current branch last) instead of alphabetically, and `switch -` goes back to the previous branch. Building the list no longer starts a process per branch: with 2,000 remote branches it took 4.6 s and now takes a fraction of that. A search word that matches known branches switches or opens the picker without contacting the remote first; the remote is only asked when nothing matches or the filter is a whole branch name with a `/`. `Del` on a branch checked out in another worktree shows git's reason instead of offering a force-delete that fails too.
+
+### Patch Changes
+
+- 8d0a4f0: `cleanup` knows about worktrees: a branch checked out in another worktree is marked "in worktree", never pre-selected, and skipped with the reason instead of being reported as "not merged". When git refuses to delete a branch, its message is shown. Classifying branches is about three times faster in repositories with many local branches.
+- 8d0a4f0: `cleanup` no longer deletes the wrong branch when a branch name contains `|`: with a merged `foo|bar` and an unmerged `foo`, it force-deleted `foo`. `--json` is valid for such names too.
+- 8d0a4f0: `pr --print` only prints the URL: it no longer asks to commit or push (and no longer fails in scripts when an untracked file exists). Combine it with `-p` to push first.
+- 8d0a4f0: A default branch renamed on the remote (`main` → `trunk`) no longer breaks `update` and `create`: they ask the remote for the new default branch instead of failing with "couldn't find remote ref" or branching from the outdated local `main`. `cleanup`, `stale` and `reset-repo` repair the stored `origin/HEAD` when they fetch.
+- 8d0a4f0: `repo` opens the URL directly instead of going through `gh repo view --web`, which opened the same page after an extra network request.
+- 8d0a4f0: Small fixes: `status` no longer acts on the wrong path for a file with a tab in its name (it is listed and skipped); `commits 50 --help` shows the help; `gitbash --config-local` numbers its questions without gaps; `gitbash --update` names the npm registry, not GitHub, when it can't check for updates.
+- 1c34462: The npm package no longer ships the `docs/` folder (a screenshot and contributor docs that nothing reads at runtime): the download shrinks from 165 KB to 55 KB.
+- 8d0a4f0: `stale --json` applies `--my` and the filter words (before, they were ignored), and builds its list about three times faster on remotes with thousands of branches. Deleting several branches uses one push instead of one per branch, and reports the remote's reason for each branch it refused.
+- 8d0a4f0: `update -y` stashes local changes for the update instead of asking what to do with them. The merge commit is named like git's own ("Merge remote-tracking branch 'origin/main' into feature/x") instead of showing the full ref name.
+
 ## 3.2.0
 
 ### Minor Changes
