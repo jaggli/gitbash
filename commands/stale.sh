@@ -41,7 +41,8 @@ Options:
   -h, --help      Show this help message
   -a, --all       Start in 'all branches' mode (default is stale mode)
   -m, --my        Pre-fill filter with your git username (from git config user.name)
-  --json          Output branch data as JSON (non-interactive)
+  --json          Output branch data as JSON (non-interactive). With --my or
+                  FILTER, only branches whose name or author contain every word.
   --age=N         Override stale threshold in months (default: 3, configurable via GITBASH_STALE_MONTHS)
 
 Protected branches (the base branch and GITBASH_PROTECTED_BRANCHES, default
@@ -145,9 +146,21 @@ EOF
     local threshold_ago
     threshold_ago=$(_stale_months_ago "$stale_months")
 
+    # Words of the filter, lower-cased, for --json (fzf does the filtering otherwise)
+    local -a filter_words=()
+    if [[ "$json_mode" == true && -n "$filter" ]]; then
+        read -r -a filter_words <<< "$(printf '%s' "$filter" | tr '[:upper:]' '[:lower:]')"
+    fi
+
+    # No subshells in this loop: a remote can have thousands of branches. And
+    # the list is read from a string: from a pipe, bash reads one byte at a time.
+    local refs
+    refs=$(git for-each-ref --sort=committerdate \
+        --format="%(refname:lstrip=2)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(authoremail)%1f%(authorname)" \
+        "refs/remotes/$remote" 2>/dev/null)
     local max_len=65
     local all_list="" stale_list="" json="[" first=true
-    local sep=$'\x1f' ref ts rel email name branch display row
+    local sep=$'\x1f' ref ts rel email name branch display row word haystack matches
     while IFS="$sep" read -r ref ts rel email name; do
         [[ -z "$ref" || "$ref" == "$remote" || "$ref" == "$remote/HEAD" ]] && continue
         branch="${ref#"$remote"/}"
@@ -157,8 +170,22 @@ EOF
             if [[ "$all_mode" == true || "$ts" -lt "$threshold_ago" ]]; then
                 email="${email#<}"
                 email="${email%>}"
+                if [[ ${#filter_words[@]} -gt 0 ]]; then
+                    matches=true
+                    shopt -s nocasematch
+                    haystack="$branch $name $email"
+                    for word in "${filter_words[@]}"; do
+                        [[ "$haystack" == *"$word"* ]] || matches=false
+                    done
+                    shopt -u nocasematch
+                    [[ "$matches" == true ]] || continue
+                fi
+                gb_json_escape_to email "$email"
+                gb_json_escape_to name "$name"
+                gb_json_escape_to branch "$branch"
+                gb_json_escape_to rel "$rel"
                 [[ "$first" == true ]] && first=false || json+=","
-                json+="{\"last_change_timestamp\":$ts,\"author_email\":\"$(gb_json_escape "$email")\",\"author_name\":\"$(gb_json_escape "$name")\",\"name\":\"$(gb_json_escape "$branch")\",\"last_change_relative\":\"$(gb_json_escape "$rel")\"}"
+                json+="{\"last_change_timestamp\":$ts,\"author_email\":\"$email\",\"author_name\":\"$name\",\"name\":\"$branch\",\"last_change_relative\":\"$rel\"}"
             fi
             continue
         fi
@@ -167,15 +194,13 @@ EOF
         if [[ ${#display} -gt $max_len ]]; then
             display="${display:0:$((max_len - 3))}..."
         fi
-        row=$(printf "%-${max_len}s  %-20s %s" "$display" "$rel" "$name")
+        printf -v row "%-${max_len}s  %-20s %s" "$display" "$rel" "$name"
         row+=$'\t'"$branch"$'\n'
         all_list+="$row"
         if [[ "$ts" -lt "$threshold_ago" ]]; then
             stale_list+="$row"
         fi
-    done < <(git for-each-ref --sort=committerdate \
-        --format="%(refname:lstrip=2)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(authoremail)%1f%(authorname)" \
-        "refs/remotes/$remote" 2>/dev/null)
+    done <<< "$refs"
 
     if [[ "$json_mode" == true ]]; then
         echo "$json]"
@@ -278,16 +303,32 @@ TOGGLE_EOF
         return 0
     fi
 
-    local failed=0 out
+    # All in one push (one connection); --porcelain reports each branch on its
+    # own line: "-\t:refs/heads/<branch>\t[deleted]" or "!\t...\t[rejected] (reason)".
+    # Refspecs, not bare names: branch names come from the remote.
+    local failed=0 unreported=false out reason nl=$'\n' tab=$'\t'
+    local -a refspecs=()
     for branch in "${branches_to_delete[@]}"; do
-        # A refspec, not a bare name: branch names come from the remote
-        if out=$(git push "$remote" ":refs/heads/$branch" 2>&1); then
+        refspecs+=(":refs/heads/$branch")
+    done
+    out=$(git push --porcelain "$remote" "${refspecs[@]}" 2>&1)
+    for branch in "${branches_to_delete[@]}"; do
+        if [[ "$nl$out$nl" == *"$nl-$tab:refs/heads/$branch$tab"* ]]; then
             print_success "Deleted $remote/$branch"
+            continue
+        fi
+        failed=$((failed + 1))
+        if [[ "$nl$out$nl" == *"$nl!$tab:refs/heads/$branch$tab"* ]]; then
+            reason="${out#*"!$tab:refs/heads/$branch$tab"}"
+            print_error "Failed to delete $remote/$branch: ${reason%%"$nl"*}"
         else
-            print_error "Failed to delete $remote/$branch:"
-            printf '%s\n' "$out" | sed 's/^/    /' >&2
-            failed=$((failed + 1))
+            print_error "Failed to delete $remote/$branch"
+            unreported=true
         fi
     done
+    # No line for a branch: the push failed as a whole (network, permissions)
+    if [[ "$unreported" == true ]]; then
+        printf '%s\n' "$out" | gb_sanitize | grep -v '^[[:space:]]*$' | head -n 10 | sed 's/^/    /' >&2
+    fi
     [[ $failed -eq 0 ]]
 }

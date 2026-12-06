@@ -25,20 +25,18 @@ STUB
     [ "$(cat "$OPEN_LOG")" = "https://github.com/acme/repo" ]
 }
 
-@test "repo uses gh when it can open the repository" {
+@test "repo opens the URL itself, without asking gh" {
     gh_success
-    run gb repo
-    [ "$status" -eq 0 ]
-    [ "$(cat "$GH_LOG")" = "repo view https://github.com/acme/repo --web" ]
-    [ ! -e "$OPEN_LOG" ]
-}
-
-@test "repo does not use gh for GitLab" {
-    gh_success
-    git remote set-url origin "https://user:secret@gitlab.com/group/sub/repo.git"
     run gb repo
     [ "$status" -eq 0 ]
     [ ! -e "$GH_LOG" ]
+    [ "$(cat "$OPEN_LOG")" = "https://github.com/acme/repo" ]
+}
+
+@test "repo leaves credentials out of a GitLab URL" {
+    git remote set-url origin "https://user:secret@gitlab.com/group/sub/repo.git"
+    run gb repo
+    [ "$status" -eq 0 ]
     [ "$(cat "$OPEN_LOG")" = "https://gitlab.com/group/sub/repo" ]
 }
 

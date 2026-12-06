@@ -25,6 +25,13 @@ _status_list() {
     esac
     display="$path"
     [[ -n "$orig" ]] && display="$orig -> $path"
+    # The list is one line per file with tab-separated fields: a name with a
+    # tab or a line break in it can only be shown ("!!" = no action possible)
+    if [[ "$path$orig" == *[$'\t\n']* ]]; then
+      display="${display//[$'\t\n']/ }"
+      printf '%-12s %s  %s\t!!\t\t\n' "[$label]" "$xy" "$display"
+      continue
+    fi
     printf '%-12s %s  %s\t%s\t%s\t%s\n' "[$label]" "$xy" "$display" "$xy" "$path" "$orig"
   done < <(git status --porcelain=v1 -z 2>/dev/null)
 }
@@ -94,9 +101,11 @@ EOF
   bat_cmd=$(gb_bat_cmd)
   preview='
     xy=$(printf "%s" {} | cut -f2); file=$(printf "%s" {} | cut -f3)
-    if [[ "$xy" == "??" ]]; then
+    if [[ "$xy" == "!!" ]]; then
+      echo "This file name contains a tab or a line break."; echo "Use git directly for it."
+    elif [[ "$xy" == "??" ]]; then
       echo "=== UNTRACKED ==="; echo
-      if [[ -d "$file" ]]; then ls -la "$file"; else __BAT__ "$file" 2>/dev/null || echo "Cannot preview file"; fi
+      if [[ -d "$file" ]]; then ls -la -- "$file"; else __BAT__ -- "$file" 2>/dev/null || echo "Cannot preview file"; fi
     else
       staged=$(git diff --cached --color=$GB_COLOR -- "$file" 2>/dev/null)
       unstaged=$(git diff --color=$GB_COLOR -- "$file" 2>/dev/null)
@@ -136,10 +145,17 @@ EOF
 
     local key_pressed
     key_pressed=$(printf '%s\n' "$output" | head -n 1)
-    local selected=() line
+    local selected=() line skipped=false
     while IFS= read -r line; do
-      [[ -n "$line" ]] && selected+=("$line")
+      [[ -z "$line" ]] && continue
+      if [[ "$line" == *$'\t!!\t'* ]]; then
+        skipped=true
+        continue
+      fi
+      selected+=("$line")
     done < <(printf '%s\n' "$output" | tail -n +2)
+    [[ "$skipped" == true ]] &&
+      print_warning "Skipped files with a tab or a line break in their name: use git directly for them."
 
     if [[ -z "$output" ]]; then
       return 0
@@ -169,7 +185,10 @@ EOF
         ;;
     esac
 
-    [[ ${#selected[@]} -eq 0 ]] && return 0
+    if [[ ${#selected[@]} -eq 0 ]]; then
+      [[ "$skipped" == true ]] && continue
+      return 0
+    fi
 
     # Enter: stage, or unstage fully staged files
     local xy path orig

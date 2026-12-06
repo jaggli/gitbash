@@ -14,7 +14,7 @@ web_base() {
 }
 
 create_url() {
-    bash -c 'source "$1"; _pr_create_url "$2" "$3"' _ "$PROJECT_DIR/commands/pr.sh" "$1" "$2"
+    bash -c 'source "$1"; _pr_create_url "$2" "$3" "${4:-}"' _ "$PROJECT_DIR/commands/pr.sh" "$1" "$2" "${3:-}"
 }
 
 @test "remote URLs are converted to web URLs without credentials" {
@@ -33,6 +33,37 @@ create_url() {
     [ "$(create_url https://github.com/acme/repo 'feature/über')" = "https://github.com/acme/repo/compare/feature/%C3%BCber?expand=1" ]
     [ "$(create_url https://gitlab.com/g/r feature/x)" = "https://gitlab.com/g/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/x" ]
     [ "$(create_url https://bitbucket.org/t/r feature/x)" = "https://bitbucket.org/t/r/pull-requests/new?source=feature/x" ]
+    [ "$(create_url https://dev.azure.com/o/p/_git/r feature/x)" = "https://dev.azure.com/o/p/_git/r/pullrequestcreate?sourceRef=feature/x" ]
+}
+
+@test "the hosting service is detected from the host name, not the repository name" {
+    [ "$(create_url https://github.com/acme/gitlab-runner-config feature/x)" = "https://github.com/acme/gitlab-runner-config/compare/feature/x?expand=1" ]
+    [ "$(create_url https://github.com/acme/bitbucket.org-mirror feature/x)" = "https://github.com/acme/bitbucket.org-mirror/compare/feature/x?expand=1" ]
+    [ "$(create_url https://GitLab.Company.com/g/r feature/x)" = "https://GitLab.Company.com/g/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/x" ]
+}
+
+@test "GITBASH_HOSTING sets the hosting service of a self-hosted GitLab" {
+    [ "$(GITBASH_HOSTING=gitlab create_url https://git.company.com/g/r feature/x)" = "https://git.company.com/g/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/x" ]
+
+    echo 'GITBASH_HOSTING="gitlab"' > .gitbashrc
+    git switch --quiet -c feature/hosted
+    git push --quiet -u origin feature/hosted 2>/dev/null
+    run gb pr --print
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"https://github.com/acme/repo/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/hosted"* ]]
+}
+
+@test "pull requests target a configured base branch" {
+    [ "$(create_url https://github.com/acme/repo feature/x develop)" = "https://github.com/acme/repo/compare/develop...feature/x?expand=1" ]
+    [ "$(create_url https://gitlab.com/g/r feature/x release/1.0)" = "https://gitlab.com/g/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/x&merge_request%5Btarget_branch%5D=release/1.0" ]
+    [ "$(create_url https://bitbucket.org/t/r feature/x develop)" = "https://bitbucket.org/t/r/pull-requests/new?source=feature/x&dest=develop" ]
+    [ "$(create_url https://dev.azure.com/o/p/_git/r feature/x develop)" = "https://dev.azure.com/o/p/_git/r/pullrequestcreate?sourceRef=feature/x&targetRef=develop" ]
+
+    git switch --quiet -c feature/target
+    git push --quiet -u origin feature/target 2>/dev/null
+    echo 'GITBASH_BASE_BRANCH="develop"' > .gitbashrc-user
+    run gb pr --print
+    [[ "$output" == *"https://github.com/acme/repo/compare/develop...feature/target?expand=1"* ]]
 }
 
 @test "pr -p on an unpushed branch pushes it and opens the compare page" {
@@ -64,10 +95,21 @@ create_url() {
 @test "pr -y passes --yes on to the commit it runs" {
     git switch --quiet -c feature/yes
     echo "new" > new-file.txt
-    run gb_input 'wip\n' pr -y --print
+    run gb_input 'wip\n' pr -y
     [ "$status" -eq 0 ]
     [[ "$output" != *"Add these files"* ]] || false
     [ -z "$(git status --porcelain)" ]
+}
+
+@test "pr --print asks nothing and changes nothing" {
+    git switch --quiet -c feature/quiet
+    commit_file f.txt "x" "work"
+    echo "new" > untracked.txt
+    run gb pr --print
+    [ "$status" -eq 0 ]
+    [ "$output" = "https://github.com/acme/repo/compare/feature/quiet?expand=1" ]
+    [ -n "$(git status --porcelain)" ]
+    ! remote_has_branch feature/quiet
 }
 
 @test "pr on a merged branch opens the merged PR instead of pushing" {

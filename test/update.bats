@@ -99,3 +99,60 @@ _tag_unreviewed() {
     [ ! -e unreviewed.txt ]
     [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ]
 }
+
+@test "update -y stashes local changes instead of asking" {
+    echo "wip" >> work.txt
+    run gb update -y
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"[c]ommit"* ]] || false
+    [ -f main.txt ]
+    grep -q wip work.txt
+    [ -z "$(git stash list)" ]
+}
+
+@test "the merge commit names the branch like git does, not the full ref" {
+    run gb update
+    [ "$status" -eq 0 ]
+    [ "$(git log -1 --format=%s)" = "Merge remote-tracking branch 'origin/main' into feature/work" ]
+}
+
+# The remote renames its default branch: main -> trunk
+rename_default_branch() {
+    git -C "$REMOTE" branch -m main trunk
+    git -C "$REMOTE" symbolic-ref HEAD refs/heads/trunk
+    remote_commit trunk trunk.txt "t" "trunk moved"
+}
+
+@test "update follows a renamed default branch" {
+    rename_default_branch
+    run gb update
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"default branch of 'origin' is now 'trunk'"* ]] || false
+    [ -f trunk.txt ]
+    [ "$(git symbolic-ref refs/remotes/origin/HEAD)" = "refs/remotes/origin/trunk" ]
+}
+
+@test "update follows a renamed default branch after its old name was pruned" {
+    rename_default_branch
+    git fetch --quiet --prune origin
+    run gb update
+    [ "$status" -eq 0 ]
+    [ -f trunk.txt ]
+}
+
+@test "update on the old default branch says where it went" {
+    rename_default_branch
+    git switch --quiet main
+    run gb update
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"default branch is now 'trunk'"* ]]
+}
+
+@test "a set GITBASH_BASE_BRANCH is not replaced by the remote's default branch" {
+    rename_default_branch
+    echo 'GITBASH_BASE_BRANCH="main"' > "$HOME/.gitbashrc"
+    run gb update
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Could not fetch 'main'"* ]] || false
+    [ ! -f trunk.txt ]
+}

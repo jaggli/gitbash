@@ -26,10 +26,8 @@ Options:
   -h, --help    Show this help message
 
 Behavior:
-  - Uses the URL of the configured remote (GITBASH_REMOTE, default: origin)
-  - With the GitHub CLI (gh) installed and logged in, opens it with 'gh repo view --web'
-  - Otherwise opens the URL derived from the remote
-    (GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps)
+  - Opens the web URL derived from the configured remote (GITBASH_REMOTE,
+    default: origin): GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps
   - Works with SSH and HTTPS remotes; credentials in the remote URL are never used
   - Opens the browser (macOS, Linux, WSL, Git Bash on Windows), otherwise prints the URL
 
@@ -68,14 +66,6 @@ EOF_HELP
   if [[ "$print_only" == true ]]; then
     echo "$url"
     return 0
-  fi
-
-  if [[ "$url" != *gitlab* && "$url" != *bitbucket.org/* && "$url" != *dev.azure.com/* && "$url" != *visualstudio.com/* ]] &&
-     command -v gh >/dev/null 2>&1; then
-    if GH_PROMPT_DISABLED=1 gh repo view "$url" --web >/dev/null 2>&1; then
-      print_success "Opened $url"
-      return 0
-    fi
   fi
 
   gb_open_url "$url"

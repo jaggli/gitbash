@@ -78,6 +78,7 @@ SETTINGS=(
     "GITBASH_RESET_KEEP|text|Files kept by 'reset-repo' (space-separated .gitignore patterns, e.g. '.env .idea/')"
     "GITBASH_BASE_BRANCH|text|Base branch (empty = detect from the remote's HEAD, then main/master)"
     "GITBASH_REMOTE|text|Remote name"
+    "GITBASH_HOSTING|hosting|Hosting service for 'pr' links (auto/github/gitlab/bitbucket/azure; auto = from the remote's host name)"
     "GITBASH_NO_UPDATE_CHECKS|inverted|Check for gitbash updates now and then, and offer to install them? (yes/no)"
 )
 
@@ -93,6 +94,7 @@ setting_default() {
         GITBASH_CLEANUP_DAYS) echo "7" ;;
         GITBASH_PROTECTED_BRANCHES) echo "main master develop release/*" ;;
         GITBASH_REMOTE) echo "origin" ;;
+        GITBASH_HOSTING) echo "auto" ;;
         GITBASH_NO_UPDATE_CHECKS) echo "no" ;;
         *) echo "" ;;
     esac
@@ -148,6 +150,12 @@ to_stored() {
                 *) echo "Please answer auto, dark or light." >&2; return 1 ;;
             esac
             ;;
+        hosting)
+            case "$answer" in
+                auto|github|gitlab|bitbucket|azure) echo "$answer" ;;
+                *) echo "Please answer auto, github, gitlab, bitbucket or azure." >&2; return 1 ;;
+            esac
+            ;;
         number)
             if [[ "$answer" =~ ^[1-9][0-9]*$ ]]; then
                 echo "$answer"
@@ -201,11 +209,11 @@ configure_wizard() {
     local -a lines
     local entry key type question current default answer stored has_override shown n=0
     for entry in "${SETTINGS[@]}"; do
-        n=$((n + 1))
         IFS='|' read -r key type question <<< "$entry"
         if [[ "$scope" == "local" ]]; then
             [[ "$key" == "GITBASH_MERGE_COMMAND" || "$key" == "GITBASH_NO_UPDATE_CHECKS" ]] && continue
         fi
+        n=$((n + 1))
 
         default=$(setting_default "$key")
         has_override=false

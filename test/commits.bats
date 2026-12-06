@@ -124,3 +124,9 @@ setup() {
     [[ "$output" == *"fix]52;c;ZWNobw==[2Kfake"* ]] || false
     [[ "$output" != *$'\033'* && "$output" != *$'\a'* && "$output" != *$'\r'* ]]
 }
+
+@test "--help is recognised after other arguments" {
+    run gb commits 50 --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Usage: commits"* ]]
+}
