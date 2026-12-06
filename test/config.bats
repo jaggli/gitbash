@@ -194,11 +194,11 @@ STUB
     local profile
     profile=$(pwsh -NoProfile -NonInteractive -Command 'Write-Output $PROFILE')
     # Run gitbash as if on Windows
-    run bash -c 'printf "\n\n\n\n\n\n\n\n\n\n\n\n\ny\n" | "${GB_BASH:-bash}" -c "OSTYPE=msys; source \"\$1\" --config" _ "$1"' _ "$GB"
+    run bash -c 'printf "\n\n\n\n\n\n\n\n\n\n\n\n\n\ny\n" | "${GB_BASH:-bash}" -c "OSTYPE=msys; source \"\$1\" --config" _ "$1"' _ "$GB"
     [ "$status" -eq 0 ]
     [ "$(cat "$profile")" = 'gitbash --init --shell=pwsh | Out-String | Invoke-Expression' ]
 
-    run bash -c 'printf "\n\n\n\n\n\n\n\n\n\n\n\n\n" | "${GB_BASH:-bash}" -c "OSTYPE=msys; source \"\$1\" --config" _ "$1"' _ "$GB"
+    run bash -c 'printf "\n\n\n\n\n\n\n\n\n\n\n\n\n\n" | "${GB_BASH:-bash}" -c "OSTYPE=msys; source \"\$1\" --config" _ "$1"' _ "$GB"
     [[ "$output" == *"PowerShell integration already configured in $profile"* ]]
 }
 
