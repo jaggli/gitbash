@@ -109,14 +109,16 @@ branch --version    # Show version
 ### create
 
 ```bash
-create [--feature|--bugfix|--hotfix|--release|-t] [-p|--push|--no-push] [-y] [JIRA_LINK|ISSUE] [TITLE...]
+create [--feature|--bugfix|--hotfix|--release|-t] [-n|--no-issue] [-p|--push|--no-push] [-y] [ISSUE_LINK|ISSUE] [TITLE...]
 ```
 
 Create a branch from the latest `origin/<base>` with optional Jira parsing, then push and track it (`GITBASH_CREATE_AUTO_PUSH`, `--no-push`).
 
 **Branch Name Format:** `<type>/<custom-prefix>/<issue>-<title>` or `<type>/<custom-prefix>/<title>`
 
-Issue keys like `PROJ-123`, `AB2-45` or `proj-7`, or a Jira URL. Titles are lower-cased, umlauts and accents transliterated (`Über` → `ueber`).
+Issue keys like `PROJ-123`, `AB2-45` or `proj-7`, or the URL of an issue (Jira `/browse/KEY`, `/issues/KEY`, `selectedIssue=KEY`; for other trackers such as Linear, the first `KEY-123` in the URL). Titles are lower-cased, umlauts and accents transliterated (`Über` → `ueber`), and cut at a word after 60 characters.
+
+A first word like `utf-8` or `node-20` looks like an issue key. `-n|--no-issue` takes all words as the title: `create -n utf-8 encoding fix` → `feature/NOISSUE-utf-8-encoding-fix`.
 
 **Examples with custom prefix** (`GITBASH_CREATE_BRANCH_PREFIX="awesome-team"`):
 
@@ -197,7 +199,9 @@ Interactive staging with fzf and diff previews.
 pr [-p|--push] [--print] [-y|--yes]
 ```
 
-Open the pull request in the browser: the existing PR via the GitHub CLI when available, otherwise the create page (GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps). Offers to commit local changes and to push a branch that is not on the remote yet. `-p` pushes first, `--print` prints the URL.
+Open the pull request in the browser: the existing PR via the GitHub CLI when available, otherwise the create page (GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps). Offers to commit local changes and to push a branch that is not on the remote yet. `-p` pushes first. `--print` prints the URL instead; it asks nothing and changes nothing (unless combined with `-p`).
+
+The hosting service is detected from the remote's host name. For a self-hosted GitLab on a name without "gitlab" in it, set `GITBASH_HOSTING="gitlab"`. With `GITBASH_BASE_BRANCH` set, the create page targets that branch instead of the repository's default.
 
 ### repo
 
@@ -205,7 +209,7 @@ Open the pull request in the browser: the existing PR via the GitHub CLI when av
 repo [--print]
 ```
 
-Open the repository's web page in the browser: via the GitHub CLI (`gh repo view --web`) when available, otherwise the URL derived from the remote (GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps). `--print` prints the URL.
+Open the repository's web page in the browser: the URL derived from the remote (GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps). `--print` prints the URL.
 
 ### reset-repo
 
@@ -221,7 +225,7 @@ Reset the current branch like a fresh clone: fetch, `git reset --hard <remote>/<
 update [-p|--push] [-y|--yes]
 ```
 
-Merge the latest `origin/<base>` into the current branch. With local changes, asks to commit, stash (restored afterwards) or abort. Lists conflicts and opens the merge tool (`GITBASH_MERGE_COMMAND`). On the base branch itself, fast-forwards it.
+Merge the latest `origin/<base>` into the current branch. With local changes, asks to commit, stash (restored afterwards) or abort; `-y` stashes them. Lists conflicts and opens the merge tool (`GITBASH_MERGE_COMMAND`). On the base branch itself, fast-forwards it.
 
 ### stale
 
@@ -234,7 +238,7 @@ List remote branches older than 3 months (oldest first). Multi-select with TAB, 
 - `-a|--all` starts with all branches (not only stale ones); `Ctrl-T` toggles
 - `-m|--my` pre-fills the filter with your git username
 - `--age=N` sets the threshold in months (default: 3, or `GITBASH_STALE_MONTHS`)
-- `--json` outputs JSON for scripting
+- `--json` outputs JSON for scripting (with `--my` or a filter: only branches whose name or author contain every word)
 
 ### stashes
 
@@ -341,6 +345,10 @@ GITBASH_BASE_BRANCH=""
 # Remote name (default: "origin")
 GITBASH_REMOTE="origin"
 
+# Hosting service for 'pr' links: auto, github, gitlab, bitbucket or azure
+# (default: "auto" = from the remote's host name; set it for a self-hosted GitLab)
+GITBASH_HOSTING="auto"
+
 # Turn off the automatic update checks: yes or no (default: "no")
 GITBASH_NO_UPDATE_CHECKS="no"
 ```
@@ -357,9 +365,10 @@ Run `gitbash --config-user` to create `.gitbashrc-user` for personal overrides i
 
 **Configuration priority (highest to lowest):**
 
-1. `.gitbashrc-user` - Personal settings for this repository (not committed)
-2. `.gitbashrc` - Repository settings (committed)
-3. `~/.gitbashrc` - Global settings
+1. Environment variables - `GITBASH_BASE_BRANCH=develop update` for a single run (empty variables are ignored)
+2. `.gitbashrc-user` - Personal settings for this repository (not committed)
+3. `.gitbashrc` - Repository settings (committed)
+4. `~/.gitbashrc` - Global settings
 
 #### Updates
 

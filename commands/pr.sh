@@ -5,22 +5,25 @@ SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_utils.sh
 source "$SOURCE_DIR/_utils.sh"
 
-# Web URL for creating a pull/merge request for a branch
+# Web URL for creating a pull/merge request for a branch. With a target
+# branch, the request is opened against it instead of the repository's default.
+# Usage: _pr_create_url <web url> <branch> [target branch]
 _pr_create_url() {
-  local base="$1" branch="$2" encoded
+  local base="$1" branch="$2" target="${3:-}" encoded
   encoded=$(gb_urlencode "$branch")
-  case "$base" in
-    *gitlab*)
-      echo "$base/-/merge_requests/new?merge_request%5Bsource_branch%5D=$encoded"
+  [[ -n "$target" ]] && target=$(gb_urlencode "$target")
+  case "$(gb_hosting "$base")" in
+    gitlab)
+      echo "$base/-/merge_requests/new?merge_request%5Bsource_branch%5D=$encoded${target:+&merge_request%5Btarget_branch%5D=$target}"
       ;;
-    *bitbucket.org/*)
-      echo "$base/pull-requests/new?source=$encoded"
+    bitbucket)
+      echo "$base/pull-requests/new?source=$encoded${target:+&dest=$target}"
       ;;
-    *dev.azure.com/*|*visualstudio.com/*)
-      echo "$base/pullrequestcreate?sourceRef=$encoded"
+    azure)
+      echo "$base/pullrequestcreate?sourceRef=$encoded${target:+&targetRef=$target}"
       ;;
     *)
-      echo "$base/compare/$encoded?expand=1"
+      echo "$base/compare/${target:+$target...}$encoded?expand=1"
       ;;
   esac
 }
@@ -45,7 +48,8 @@ If no pull request exists yet, opens the page to create one.
 
 Options:
   -p, --push    Push the current branch before opening
-  --print       Print the URL instead of opening it
+  --print       Print the URL instead of opening it. Asks nothing and changes
+                nothing: commits and pushes only with --push.
   -y, --yes     Don't ask for confirmations
   -h, --help    Show this help message
 
@@ -59,6 +63,10 @@ Behavior:
       GitLab                       <repo>/-/merge_requests/new?...
       Bitbucket                    <repo>/pull-requests/new?source=<branch>
       Azure DevOps                 <repo>/pullrequestcreate?sourceRef=<branch>
+    The service is detected from the remote's host name. For a self-hosted
+    GitLab on another name, set GITBASH_HOSTING="gitlab" (gitbash --config-local).
+  - With GITBASH_BASE_BRANCH set, the request targets that branch instead of
+    the repository's default branch
   - Works with SSH and HTTPS remotes; credentials in the remote URL are never used
   - Opens the browser (macOS, Linux, WSL, Git Bash on Windows), otherwise prints the URL
 
@@ -110,7 +118,9 @@ EOF
   # -----------------------------
   # 1. Uncommitted changes
   # -----------------------------
-  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+  if [[ "$print_only" == true && "$should_push" == false ]]; then
+    : # --print only reports: no questions, no commit
+  elif [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
     echo "You have uncommitted changes or untracked files."
     if [[ "$should_push" == true ]] || gb_confirm "Commit them first?" y; then
       local before after
@@ -132,7 +142,7 @@ EOF
   # 2. Already merged (gh): open the merged PR instead of pushing again
   # -----------------------------
   local use_gh=false
-  if [[ "$base" != *gitlab* && "$base" != *bitbucket.org/* ]] && command -v gh >/dev/null 2>&1; then
+  if [[ "$(gb_hosting "$base")" == "github" ]] && command -v gh >/dev/null 2>&1; then
     use_gh=true
     local state head_oid pr_url
     read -r state head_oid pr_url < <(GH_PROMPT_DISABLED=1 gh pr view "$branch" \
@@ -153,7 +163,7 @@ EOF
   # -----------------------------
   # 3. Make sure the branch exists on the remote
   # -----------------------------
-  if [[ "$should_push" == false ]]; then
+  if [[ "$should_push" == false && "$print_only" == false ]]; then
     local on_remote
     on_remote=$(git ls-remote --heads "$remote" "refs/heads/$branch" 2>/dev/null || true)
     if [[ -z "$on_remote" ]]; then
@@ -177,7 +187,7 @@ EOF
   fi
 
   local url
-  url=$(_pr_create_url "$base" "$branch")
+  url=$(_pr_create_url "$base" "$branch" "${GITBASH_BASE_BRANCH:-}")
   if [[ "$print_only" == true ]]; then
     echo "$url"
   else

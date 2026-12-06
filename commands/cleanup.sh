@@ -5,14 +5,26 @@ SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_utils.sh
 source "$SOURCE_DIR/_utils.sh"
 
-# Returns 0 if all changes of the branch are in the base (merged, fast-forwarded or squash-merged)
-_cleanup_is_merged() {
+# Returns 0 if the branch was squash-merged: a commit with its combined changes
+# already exists in the base. (Branches merged with their history are found
+# with one 'git for-each-ref --merged' for all of them.)
+_cleanup_is_squash_merged() {
   local branch="$1" base_ref="$2" merge_base squashed
-  git merge-base --is-ancestor "$branch" "$base_ref" 2>/dev/null && return 0
-  # Squash merge: a commit with the branch's combined changes already exists in the base
   merge_base=$(git merge-base "$base_ref" "$branch" 2>/dev/null) || return 1
   squashed=$(git commit-tree "$branch^{tree}" -p "$merge_base" -m "gitbash squash check" 2>/dev/null) || return 1
   [[ "$(git cherry "$base_ref" "$squashed" 2>/dev/null)" == "-"* ]]
+}
+
+# Branches that are checked out in a worktree, one "<branch>\t<path>" per line.
+# git refuses to delete them.
+_cleanup_worktree_branches() {
+  local line path=""
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) path="${line#worktree }" ;;
+      "branch refs/heads/"*) printf '%s\t%s\n' "${line#branch refs/heads/}" "$path" ;;
+    esac
+  done < <(git worktree list --porcelain 2>/dev/null)
 }
 
 # Unix timestamp of N days ago
@@ -56,6 +68,8 @@ Labels:
   [GONE]    Remote branch was deleted, but the changes are NOT in the base branch.
   [RECENT]  Commits in the last N days.
   "N unpushed" means N commits exist only on your machine.
+  "in worktree" means the branch is checked out in another worktree: it is
+  never pre-selected and cannot be deleted from here.
 
 Protected branches (base branch and GITBASH_PROTECTED_BRANCHES) are never listed.
 
@@ -157,17 +171,40 @@ EOF
   local threshold_ago
   threshold_ago=$(_cleanup_days_ago "$days_threshold")
 
-  # Entry: preselect|label|timestamp|branch|relative_date|email|unpushed|name (name last: it may contain "|")
+  # Branches whose history is in the base, and branches checked out in another
+  # worktree: one git call each, instead of one per branch
+  local nl=$'\n' tab=$'\t' ancestors worktrees
+  ancestors="$nl$(git for-each-ref --merged "$base_ref" --format='%(refname:lstrip=2)' refs/heads 2>/dev/null)$nl"
+  worktrees="$nl$(_cleanup_worktree_branches)$nl"
+
+  # Entry: preselect, label, timestamp, branch, relative date, email, unpushed,
+  # in another worktree (0/1), author name. Separated by \x1f, which can't be
+  # in a branch name ("|" can).
   local entries=()
   local sep=$'\x1f'
-  local branch ts rel email name _upstream track unpushed merged label preselect
-  while IFS="$sep" read -r branch ts rel email _upstream track name; do
+  local branch ts rel email name upstream track unpushed merged label preselect in_worktree
+  while IFS="$sep" read -r branch ts rel email upstream track name; do
     [[ -z "$branch" ]] && continue
     gb_is_protected "$branch" && continue
 
-    unpushed=$(git rev-list --count "refs/heads/$branch" --not --remotes 2>/dev/null || echo 0)
     merged=false
-    _cleanup_is_merged "refs/heads/$branch" "$base_ref" && merged=true
+    if [[ "$ancestors" == *"$nl$branch$nl"* ]]; then
+      merged=true
+    elif _cleanup_is_squash_merged "refs/heads/$branch" "$base_ref"; then
+      merged=true
+    fi
+
+    # Nothing is unpushed when the tip is in its remote branch or in the remote
+    # base branch: no need to ask git
+    if [[ "$upstream" == refs/remotes/* && ( -z "$track" || "$track" == "[behind "* ) ]] ||
+       [[ "$base_ref" == refs/remotes/* && "$ancestors" == *"$nl$branch$nl"* ]]; then
+      unpushed=0
+    else
+      unpushed=$(git rev-list --count "refs/heads/$branch" --not --remotes 2>/dev/null || echo 0)
+    fi
+
+    in_worktree=0
+    [[ "$branch" != "$current_branch" && "$worktrees" == *"$nl$branch$tab"* ]] && in_worktree=1
 
     preselect=0
     if [[ "$merged" == true ]]; then
@@ -183,9 +220,10 @@ EOF
     else
       label="RECENT"
     fi
-    entries+=("$preselect|$label|$ts|$branch|$rel|$email|$unpushed|$name")
+    [[ "$in_worktree" == 1 ]] && preselect=0
+    entries+=("$preselect$sep$label$sep$ts$sep$branch$sep$rel$sep$email$sep$unpushed$sep$in_worktree$sep$name")
   done < <(git for-each-ref \
-      --format="%(refname:lstrip=2)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(authoremail)%1f%(upstream:short)%1f%(upstream:track)%1f%(authorname)" \
+      --format="%(refname:lstrip=2)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(authoremail)%1f%(upstream)%1f%(upstream:track)%1f%(authorname)" \
       refs/heads 2>/dev/null)
 
   # Pre-selected first, then newest first
@@ -193,20 +231,32 @@ EOF
   if [[ ${#entries[@]} -gt 0 ]]; then
     while IFS= read -r line; do
       sorted+=("$line")
-    done < <(printf '%s\n' "${entries[@]}" | sort -t'|' -k1,1rn -k3,3rn)
+    done < <(printf '%s\n' "${entries[@]}" | sort -t"$sep" -k1,1rn -k3,3rn)
   fi
 
   # -----------------------------
   # 3. JSON output
   # -----------------------------
   if [[ "$json_mode" == true ]]; then
-    local json="[" first=true entry
+    local json="[" first=true entry category selected_json
     for entry in ${sorted[@]+"${sorted[@]}"}; do
-      IFS='|' read -r preselect label ts branch rel email unpushed name <<< "$entry"
+      IFS="$sep" read -r preselect label ts branch rel email unpushed in_worktree name <<< "$entry"
       email="${email#<}"
       email="${email%>}"
+      case "$label" in
+        MERGED) category="merged" ;;
+        GONE) category="gone" ;;
+        STALE) category="stale" ;;
+        *) category="recent" ;;
+      esac
+      selected_json=false
+      [[ "$preselect" == 1 ]] && selected_json=true
+      gb_json_escape_to email "$email"
+      gb_json_escape_to name "$name"
+      gb_json_escape_to branch "$branch"
+      gb_json_escape_to rel "$rel"
       [[ "$first" == true ]] && first=false || json+=","
-      json+="{\"last_change_timestamp\":$ts,\"author_email\":\"$(gb_json_escape "$email")\",\"author_name\":\"$(gb_json_escape "$name")\",\"name\":\"$(gb_json_escape "$branch")\",\"last_change_relative\":\"$(gb_json_escape "$rel")\",\"category\":\"$(echo "$label" | tr '[:upper:]' '[:lower:]')\",\"preselected\":$([[ "$preselect" == 1 ]] && echo true || echo false),\"unpushed_commits\":$unpushed}"
+      json+="{\"last_change_timestamp\":$ts,\"author_email\":\"$email\",\"author_name\":\"$name\",\"name\":\"$branch\",\"last_change_relative\":\"$rel\",\"category\":\"$category\",\"preselected\":$selected_json,\"unpushed_commits\":$unpushed}"
     done
     echo "$json]"
     return 0
@@ -223,12 +273,12 @@ EOF
   local selected=()
   local preselect_count=0 entry
   for entry in "${sorted[@]}"; do
-    [[ "${entry%%|*}" == "1" ]] && preselect_count=$((preselect_count + 1))
+    [[ "${entry%%"$sep"*}" == "1" ]] && preselect_count=$((preselect_count + 1))
   done
 
   if [[ "$interactive" == false ]]; then
     for entry in "${sorted[@]}"; do
-      IFS='|' read -r preselect label ts branch rel email unpushed name <<< "$entry"
+      IFS="$sep" read -r preselect label ts branch rel email unpushed in_worktree name <<< "$entry"
       [[ "$preselect" == "1" ]] && selected+=("$branch")
     done
     if [[ ${#selected[@]} -eq 0 ]]; then
@@ -241,10 +291,10 @@ EOF
       return 0
     fi
   else
-    local abort_label="✖ Abort" list="" display note
+    local abort_label="✖ Abort" list="" display note row
     local max_len=60
     for entry in "${sorted[@]}"; do
-      IFS='|' read -r preselect label ts branch rel email unpushed name <<< "$entry"
+      IFS="$sep" read -r preselect label ts branch rel email unpushed in_worktree name <<< "$entry"
       display="$branch"
       if [[ ${#display} -gt $max_len ]]; then
         display="${display:0:$((max_len - 3))}..."
@@ -252,10 +302,11 @@ EOF
       note=""
       [[ "$unpushed" != "0" ]] && note="  ($unpushed unpushed)"
       [[ "$branch" == "$current_branch" ]] && note+="  (current)"
-      list+=$(printf "%-9s %-${max_len}s  %s%s" "[$label]" "$display" "$rel" "$note")
-      list+=$'\t'"$branch"$'\n'
+      [[ "$in_worktree" == 1 ]] && note+="  (in worktree)"
+      printf -v row "%-9s %-${max_len}s  %s%s" "[$label]" "$display" "$rel" "$note"
+      list+="$row$tab$branch$nl"
     done
-    list+="$abort_label"$'\t'
+    list+="$abort_label$tab"
 
     # Toggle the first N (pre-selected) items once the list is loaded
     local toggle_sequence="first" i
@@ -316,7 +367,7 @@ ${#sorted[@]} branches, $preselect_count pre-selected" \
   # -----------------------------
   local need_switch=false only_merged=true merged_list=" " label_of
   for entry in "${sorted[@]}"; do
-    IFS='|' read -r preselect label ts branch rel email unpushed name <<< "$entry"
+    IFS="$sep" read -r preselect label ts branch rel email unpushed in_worktree name <<< "$entry"
     [[ "$label" == "MERGED" ]] && merged_list+="$branch "
   done
   echo "Selected local branches to delete:"
@@ -345,19 +396,33 @@ ${#sorted[@]} branches, $preselect_count pre-selected" \
     fi
   fi
 
-  local refused=() out
+  # git's reason for a failed delete, indented
+  _cleanup_report_failure() {
+    print_error "Failed to delete $1:"
+    printf '%s\n' "$2" | gb_sanitize | sed 's/^/    /' >&2
+  }
+
+  local refused=() out wt_path
   for branch in "${selected[@]}"; do
+    if [[ "$branch" != "$current_branch" && "$worktrees" == *"$nl$branch$tab"* ]]; then
+      wt_path="${worktrees#*"$nl$branch$tab"}"
+      print_warning "Skipped $branch: it is checked out in the worktree ${wt_path%%"$nl"*}"
+      continue
+    fi
     if [[ "$merged_list" == *" $branch "* ]]; then
       # Verified merged (including squash merges): git's own check may not see it
-      if git branch -D --quiet "$branch" >/dev/null 2>&1; then
+      if out=$(git branch -D --quiet "$branch" 2>&1); then
         print_success "Deleted $branch"
       else
-        print_error "Failed to delete $branch"
+        _cleanup_report_failure "$branch" "$out"
       fi
-    elif out=$(git branch -d "$branch" 2>&1); then
+    # LC_ALL=C: the English message is matched below
+    elif out=$(LC_ALL=C git branch -d "$branch" 2>&1); then
       print_success "Deleted $branch"
-    else
+    elif [[ "$out" == *"not fully merged"* ]]; then
       refused+=("$branch")
+    else
+      _cleanup_report_failure "$branch" "$out"
     fi
   done
 
@@ -370,10 +435,10 @@ ${#sorted[@]} branches, $preselect_count pre-selected" \
     done
     if gb_confirm --strict "Force-delete these ${#refused[@]} branch(es)?" n; then
       for branch in "${refused[@]}"; do
-        if git branch -D --quiet "$branch" >/dev/null 2>&1; then
+        if out=$(git branch -D --quiet "$branch" 2>&1); then
           print_success "Force-deleted $branch"
         else
-          print_error "Failed to delete $branch"
+          _cleanup_report_failure "$branch" "$out"
         fi
       done
     else

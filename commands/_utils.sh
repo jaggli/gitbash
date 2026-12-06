@@ -169,7 +169,7 @@ gb_choice() {
 GB_CONFIG_KEYS="GITBASH_CREATE_BRANCH_PREFIX GITBASH_FEATURE_BRANCH_PREFIX GITBASH_MERGE_COMMAND \
 GITBASH_CREATE_NO_ISSUE_PARSING GITBASH_CREATE_ISSUE_PARSING_FALLBACK GITBASH_CREATE_AUTO_PUSH \
 GITBASH_THEME GITBASH_STALE_MONTHS GITBASH_CLEANUP_DAYS GITBASH_PROTECTED_BRANCHES \
-GITBASH_BASE_BRANCH GITBASH_REMOTE GITBASH_NO_UPDATE_CHECKS GITBASH_RESET_KEEP"
+GITBASH_BASE_BRANCH GITBASH_REMOTE GITBASH_NO_UPDATE_CHECKS GITBASH_RESET_KEEP GITBASH_HOSTING"
 
 _gb_config_key_allowed() {
     [[ " $GB_CONFIG_KEYS " == *" $1 "* ]]
@@ -214,8 +214,13 @@ gb_global_config_file() { echo "$HOME/.gitbashrc"; }
 
 # Load ~/.gitbashrc, then <repo>/.gitbashrc, then <repo>/.gitbashrc-user.
 # A .gitbashrc-user that is tracked by git is treated like .gitbashrc.
+# A setting that is already set (and not empty) in the environment wins over
+# all files: GITBASH_BASE_BRANCH=develop gitbash update
 gb_load_config() {
-    local repo_root="" file scope key value
+    local repo_root="" file scope key value env_keys=" "
+    for key in $GB_CONFIG_KEYS; do
+        [[ -n "${!key:-}" ]] && env_keys+="$key "
+    done
     repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || repo_root=""
     for scope in global local user; do
         case "$scope" in
@@ -246,6 +251,8 @@ gb_load_config() {
             # A repository can protect more branches, but not unprotect yours
             if [[ "$scope" == "local" && "$key" == "GITBASH_PROTECTED_BRANCHES" ]]; then
                 value="${GITBASH_PROTECTED_BRANCHES:-main master develop release/*} $value"
+            elif [[ "$env_keys" == *" $key "* ]]; then
+                continue
             fi
             printf -v "$key" '%s' "$value"
         done < <(_gb_config_entries "$file" warn)
@@ -288,6 +295,11 @@ _gb_normalize_config() {
         no|0|false) GITBASH_NO_UPDATE_CHECKS="no" ;;
         *) print_warning "Invalid GITBASH_NO_UPDATE_CHECKS '$GITBASH_NO_UPDATE_CHECKS', using 'no'."
            GITBASH_NO_UPDATE_CHECKS="no" ;;
+    esac
+    case "${GITBASH_HOSTING:-auto}" in
+        auto|github|gitlab|bitbucket|azure) GITBASH_HOSTING="${GITBASH_HOSTING:-auto}" ;;
+        *) print_warning "Invalid GITBASH_HOSTING '$GITBASH_HOSTING', using 'auto'."
+           GITBASH_HOSTING="auto" ;;
     esac
     if ! [[ "${GITBASH_STALE_MONTHS:-3}" =~ ^[1-9][0-9]*$ ]]; then
         print_warning "Invalid GITBASH_STALE_MONTHS '$GITBASH_STALE_MONTHS', using 3."
@@ -401,21 +413,58 @@ gb_base_branch() {
         echo "$GITBASH_BASE_BRANCH"
         return 0
     fi
-    # Full ref name: --short would give "remotes/origin/main" when a tag "origin/main" exists
+    # Full ref name: --short would give "remotes/origin/main" when a tag "origin/main" exists.
+    # The branch it names must still exist: after the default branch was renamed
+    # on the remote, <remote>/HEAD keeps pointing at the old, pruned name.
     if branch=$(git symbolic-ref --quiet "refs/remotes/$remote/HEAD" 2>/dev/null) &&
        [[ "$branch" == "refs/remotes/$remote/"* ]] &&
-       _gb_valid_branch_name "${branch#"refs/remotes/$remote/"}"; then
+       _gb_valid_branch_name "${branch#"refs/remotes/$remote/"}" &&
+       git show-ref --verify --quiet "$branch"; then
         echo "${branch#"refs/remotes/$remote/"}"
         return 0
     fi
     for branch in main master; do
-        if git show-ref --verify --quiet "refs/heads/$branch" ||
-           git show-ref --verify --quiet "refs/remotes/$remote/$branch"; then
+        if git show-ref --verify --quiet "refs/remotes/$remote/$branch"; then
+            echo "$branch"
+            return 0
+        fi
+    done
+    for branch in main master; do
+        if git show-ref --verify --quiet "refs/heads/$branch"; then
             echo "$branch"
             return 0
         fi
     done
     return 1
+}
+
+# Ask the remote for its default branch, fetch it and store it as <remote>/HEAD.
+# For when the stored one is outdated: the default branch was renamed or changed.
+# Prints the branch name. Fails when GITBASH_BASE_BRANCH is set (nothing to
+# detect) or the remote can't be reached. Needs the network.
+gb_refresh_base_branch() {
+    local remote line branch
+    [[ -z "${GITBASH_BASE_BRANCH:-}" ]] || return 1
+    remote=$(gb_remote)
+    # First line: "ref: refs/heads/<branch>\tHEAD"
+    line=$(git ls-remote --symref "$remote" HEAD 2>/dev/null | head -n 1)
+    [[ "$line" == "ref: refs/heads/"*$'\t'HEAD ]] || return 1
+    branch="${line#ref: refs/heads/}"
+    branch="${branch%$'\t'HEAD}"
+    _gb_valid_branch_name "$branch" || return 1
+    git fetch --quiet "$remote" "+refs/heads/$branch:refs/remotes/$remote/$branch" 2>/dev/null || return 1
+    git symbolic-ref "refs/remotes/$remote/HEAD" "refs/remotes/$remote/$branch" 2>/dev/null || return 1
+    echo "$branch"
+}
+
+# Subject of a merge commit for merging a remote-tracking ref, like git's own
+# ("Merge remote-tracking branch 'origin/main' into feature/x"). git would put
+# the full ref name there, because gitbash passes full ref names to it.
+# Usage: gb_merge_message <full ref>
+gb_merge_message() {
+    local into
+    into=$(gb_current_branch) || into=""
+    echo "Merge remote-tracking branch '$(gb_ref_short "$1")'${into:+ into $into}"
 }
 
 # The ref to compare against, as a full ref name: refs/remotes/<remote>/<base>
@@ -451,6 +500,12 @@ gb_git_fetch_prune() {
             return 1
         fi
     done
+    # The default branch was renamed and its old name pruned: ask for the new one
+    if ref=$(git symbolic-ref --quiet "refs/remotes/$remote/HEAD" 2>/dev/null) &&
+       ! git show-ref --verify --quiet "$ref"; then
+        git remote set-head "$remote" --auto >/dev/null 2>&1
+    fi
+    return 0
 }
 
 # Fetch all branches of the remote and prune deleted ones, for commands that
@@ -506,9 +561,13 @@ gb_is_protected() {
     local branch="$1" base="${GB_BASE:-}" pattern
     [[ -z "$base" ]] && base=$(gb_base_branch 2>/dev/null)
     [[ -n "$base" && "$branch" == "$base" ]] && return 0
-    local -a patterns
-    IFS=' ,' read -r -a patterns <<< "${GITBASH_PROTECTED_BRANCHES:-main master develop release/*}"
-    for pattern in ${patterns[@]+"${patterns[@]}"}; do
+    # Split the setting once: this runs for every branch of a list
+    local setting="${GITBASH_PROTECTED_BRANCHES:-main master develop release/*}"
+    if [[ "${_GB_PROTECTED_SETTING-}" != "$setting" ]]; then
+        IFS=' ,' read -r -a _GB_PROTECTED_PATTERNS <<< "$setting"
+        _GB_PROTECTED_SETTING="$setting"
+    fi
+    for pattern in ${_GB_PROTECTED_PATTERNS[@]+"${_GB_PROTECTED_PATTERNS[@]}"}; do
         # shellcheck disable=SC2053  # pattern is a glob on purpose
         [[ "$branch" == $pattern ]] && return 0
     done
@@ -642,7 +701,7 @@ gb_sync_and_push() {
                 fi
                 ;;
             m)
-                if ! git merge --no-edit "refs/remotes/$remote/$target"; then
+                if ! git merge --no-edit -m "$(gb_merge_message "refs/remotes/$remote/$target")" "refs/remotes/$remote/$target"; then
                     print_error "Merge stopped. Resolve the conflicts and commit, or run 'git merge --abort'."
                     return 1
                 fi
@@ -703,14 +762,25 @@ gb_bat_cmd() {
 # Misc
 # =============================================================================
 
+# JSON-escape a string into a variable (no subshell: fast in loops).
+# Usage: gb_json_escape_to <variable> <string>
+gb_json_escape_to() {
+    local __str="$2"
+    # Most strings have nothing to escape
+    if [[ "$__str" == *[\"\\$'\n\r\t']* ]]; then
+        __str="${__str//\\/\\\\}"
+        __str="${__str//\"/\\\"}"
+        __str="${__str//$'\n'/\\n}"
+        __str="${__str//$'\r'/\\r}"
+        __str="${__str//$'\t'/\\t}"
+    fi
+    printf -v "$1" '%s' "$__str"
+}
+
 gb_json_escape() {
-    local str="$1"
-    str="${str//\\/\\\\}"
-    str="${str//\"/\\\"}"
-    str="${str//$'\n'/\\n}"
-    str="${str//$'\r'/\\r}"
-    str="${str//$'\t'/\\t}"
-    printf '%s' "$str"
+    local __out
+    gb_json_escape_to __out "$1"
+    printf '%s' "$__out"
 }
 
 gb_urlencode() {
@@ -775,6 +845,27 @@ gb_web_url() {
         return 0
     fi
     echo "$scheme://$host/$path"
+}
+
+# Hosting service of a web URL (from gb_web_url): github, gitlab, bitbucket or
+# azure. GITBASH_HOSTING overrides the detection, which looks at the host name
+# only: a repository called "gitlab-tools" on GitHub is not GitLab. Anything
+# unknown counts as GitHub (GitHub Enterprise, and Gitea/Forgejo use its URLs).
+gb_hosting() {
+    local host
+    if [[ "${GITBASH_HOSTING:-auto}" != "auto" ]]; then
+        echo "$GITBASH_HOSTING"
+        return 0
+    fi
+    host="${1#*://}"
+    host="${host%%/*}"
+    host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+    case "$host" in
+        *gitlab*) echo "gitlab" ;;
+        bitbucket.org) echo "bitbucket" ;;
+        dev.azure.com|*.visualstudio.com) echo "azure" ;;
+        *) echo "github" ;;
+    esac
 }
 
 # A remote URL for messages, without user name and password or token

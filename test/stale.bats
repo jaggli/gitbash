@@ -105,3 +105,44 @@ setup() {
     [[ "$output" == *"Fetch failed; continuing with local data."* ]] || false
     [[ "$output" == *"missing.git"* ]] || false
 }
+
+@test "stale --json with --my or a filter lists matching branches only" {
+    run gb stale --json --all NEW
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"name":"feature/new"'* ]] || false
+    [[ "$output" != *'"name":"feature/old"'* ]] || false
+
+    git config user.name "Somebody Else"
+    run gb stale --json --all --my
+    [ "$output" = "[]" ]
+    git config user.name "Test User"
+    run gb stale --json --all --my
+    [[ "$output" == *'"name":"feature/old"'* && "$output" == *'"name":"feature/new"'* ]]
+}
+
+@test "several branches are deleted with one push, each reported" {
+    export FZF_STUB_STEP="feature/old;;feature/new"
+    GIT_TRACE="$BATS_TEST_TMPDIR/trace" run gb_input 'y\n' stale --all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Deleted origin/feature/old"* && "$output" == *"Deleted origin/feature/new"* ]] || false
+    ! remote_has_branch feature/old
+    ! remote_has_branch feature/new
+    [ "$(grep -c 'git push' "$BATS_TEST_TMPDIR/trace")" = "1" ]
+}
+
+@test "a branch the remote refuses to delete is reported, the others are deleted" {
+    # The remote rejects deleting feature/old
+    cat > "$REMOTE/hooks/update" << 'HOOK'
+#!/bin/sh
+[ "$1" = "refs/heads/feature/old" ] && { echo "feature/old is locked" >&2; exit 1; }
+exit 0
+HOOK
+    chmod +x "$REMOTE/hooks/update"
+    export FZF_STUB_STEP="feature/old;;feature/new"
+    run gb_input 'y\n' stale --all
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Failed to delete origin/feature/old"* ]] || false
+    [[ "$output" == *"Deleted origin/feature/new"* ]] || false
+    remote_has_branch feature/old
+    ! remote_has_branch feature/new
+}

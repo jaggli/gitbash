@@ -224,3 +224,53 @@ json_field() {
     [ "$status" -eq 0 ]
     [ "$output" = "[]" ]
 }
+
+@test "a branch name with '|' in it doesn't get another branch deleted" {
+    # Not on Windows: '|' can't be in a file name there, so not in a branch name
+    gb_is_windows_host && skip "no '|' in branch names on Windows"
+    git switch --quiet -c 'foo|bar'
+    commit_file f.txt "f" "old and merged" "2020-01-01T00:00:00"
+    git switch --quiet main
+    git merge --quiet --no-edit 'foo|bar'
+    git push --quiet origin main 2>/dev/null
+    git switch --quiet -c foo
+    commit_file w.txt "w" "unpushed work"
+    git switch --quiet main
+
+    [ "$(json_field 'foo|bar' category)" = '"merged"' ]
+    [ "$(json_field foo unpushed_commits)" = "1" ]
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    ! git show-ref --verify --quiet 'refs/heads/foo|bar'
+    git show-ref --verify --quiet refs/heads/foo
+}
+
+@test "a branch checked out in another worktree is not pre-selected and is skipped with the reason" {
+    git switch --quiet -c old-pushed
+    commit_file o.txt "o" "old" "2020-01-01T00:00:00"
+    git push --quiet -u origin old-pushed 2>/dev/null
+    git switch --quiet main
+    git worktree add --quiet "$BATS_TEST_TMPDIR/wt" old-pushed
+    [ "$(json_field old-pushed preselected)" = "false" ]
+
+    export FZF_STUB_STEP="old-pushed"
+    run gb_input 'y\n' cleanup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(in worktree)"* ]] || fzf_input | grep -q "(in worktree)"
+    [[ "$output" == *"Skipped old-pushed: it is checked out in the worktree"* ]] || false
+    [[ "$output" != *"not merged"* ]] || false
+    git show-ref --verify --quiet refs/heads/old-pushed
+}
+
+@test "unpushed commits are counted for branches ahead of their remote branch" {
+    git switch --quiet -c feature/ahead
+    commit_file a.txt "a" "pushed"
+    git push --quiet -u origin feature/ahead 2>/dev/null
+    git switch --quiet main
+    [ "$(json_field feature/ahead unpushed_commits)" = "0" ]
+    git switch --quiet feature/ahead
+    commit_file b.txt "b" "not pushed"
+    commit_file c.txt "c" "not pushed either"
+    git switch --quiet main
+    [ "$(json_field feature/ahead unpushed_commits)" = "2" ]
+}

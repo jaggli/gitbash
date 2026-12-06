@@ -232,7 +232,7 @@ gb_self_update() {
     local latest
     print_info "Checking for updates..."
     if ! latest=$(gb_latest_version); then
-        print_error "Could not check for updates (no network, or GitHub is not reachable)."
+        print_error "Could not check for updates (no network, or the npm registry is not reachable)."
         return 1
     fi
     _gb_update_state_set checked "$(_gb_now)"

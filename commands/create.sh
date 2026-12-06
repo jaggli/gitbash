@@ -20,14 +20,43 @@ _create_slugify() {
     LC_ALL=C sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//'
 }
 
-# Extract a Jira issue key (e.g. PROJ-123, AB2-45) from a key or URL
+# Longest title slug in a branch name; a pasted story title is cut at a word
+_CREATE_MAX_TITLE=60
+
+# Cut a slug to _CREATE_MAX_TITLE characters, at a dash if there is one
+_create_shorten() {
+  local slug="$1" cut whole
+  if [[ ${#slug} -le $_CREATE_MAX_TITLE ]]; then
+    printf '%s' "$slug"
+    return 0
+  fi
+  cut="${slug:0:$_CREATE_MAX_TITLE}"
+  # Not in the middle of a word, unless that leaves less than half
+  whole="${cut%-*}"
+  if [[ "${slug:$_CREATE_MAX_TITLE:1}" != "-" && "$cut" == *-* ]] &&
+     (( ${#whole} >= _CREATE_MAX_TITLE / 2 )); then
+    cut="$whole"
+  fi
+  printf '%s' "${cut%-}"
+}
+
+_create_is_url() {
+  [[ "$1" == http://* || "$1" == https://* ]]
+}
+
+# Extract an issue key (e.g. PROJ-123, AB2-45) from a key or an issue tracker URL
 _create_parse_issue() {
   local input="$1" key=""
   local re_key='^([A-Za-z][A-Za-z0-9]+-[0-9]+)$'
-  local re_url='(browse/|selectedIssue=)([A-Za-z][A-Za-z0-9]+-[0-9]+)'
+  # Jira: /browse/KEY, /issues/KEY, ?selectedIssue=KEY
+  local re_url='(browse/|issues/|selectedIssue=)([A-Za-z][A-Za-z0-9]+-[0-9]+)'
+  # Any other tracker (Linear, YouTrack, ...): the first upper-case key in the URL
+  local re_any='(^|[^A-Za-z0-9])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9]|$)'
   if [[ "$input" =~ $re_key ]]; then
     key="${BASH_REMATCH[1]}"
   elif [[ "$input" =~ $re_url ]]; then
+    key="${BASH_REMATCH[2]}"
+  elif _create_is_url "$input" && [[ "${input#*://*/}" =~ $re_any ]]; then
     key="${BASH_REMATCH[2]}"
   fi
   [[ -z "$key" ]] && return 1
@@ -40,6 +69,7 @@ create() {
   local branch_prefix_config="${GITBASH_CREATE_BRANCH_PREFIX:-}"
   local auto_push="${GITBASH_CREATE_AUTO_PUSH:-yes}"
 
+  local no_issue=false
   local show_type_menu=false
   local branch_type=""
   local positional_args=()
@@ -63,6 +93,8 @@ Options:
   --bugfix         Use 'bugfix/' type
   --hotfix         Use 'hotfix/' type
   --release        Use 'release/' type
+  -n, --no-issue   All words are the title, even if the first one looks like an
+                   issue key (create -n utf-8 encoding fix)
   -p, --push       Push the new branch to the remote (default: GITBASH_CREATE_AUTO_PUSH)
   --no-push        Don't push the new branch
   -y, --yes        Don't ask for confirmations (switches to an existing branch of the same name)
@@ -77,9 +109,10 @@ Branch Name Format:
   <type><custom-prefix>/<ISSUE>-<title>  (with issue parsing)
   <type><custom-prefix>/<title>          (without issue parsing)
 
-  Issue keys: PROJ-123, AB2-45 or a Jira URL (/browse/KEY or selectedIssue=KEY).
+  Issue keys: PROJ-123, proj-123, AB2-45 or the URL of an issue (Jira: /browse/KEY,
+  /issues/KEY or selectedIssue=KEY; other trackers: the first KEY-123 in the URL).
   Titles are lower-cased; umlauts and accents are transliterated (ü → ue, é → e) and other
-  characters become dashes.
+  characters become dashes. Titles longer than 60 characters are cut at a word.
 
 Behavior:
   - Fetches the base branch and creates the new branch from '<remote>/<base>'
@@ -102,6 +135,7 @@ EOF
       --bugfix) branch_type="bugfix/"; shift ;;
       --hotfix) branch_type="hotfix/"; shift ;;
       --release) branch_type="release/"; shift ;;
+      -n|--no-issue) no_issue=true; shift ;;
       -p|--push) auto_push="yes"; shift ;;
       -y|--yes) GITBASH_ASSUME_YES=1; shift ;;
       --no-push) auto_push="no"; shift ;;
@@ -160,7 +194,9 @@ release/ - Release preparation branches"
       branch_title="${positional_args[*]}"
     fi
   else
-    if [[ ${#positional_args[@]} -gt 0 ]]; then
+    if [[ "$no_issue" == true ]]; then
+      [[ ${#positional_args[@]} -gt 0 ]] && branch_title="${positional_args[*]}"
+    elif [[ ${#positional_args[@]} -gt 0 ]]; then
       jira_link="${positional_args[0]}"
       if [[ ${#positional_args[@]} -gt 1 ]]; then
         branch_title="${positional_args[*]:1}"
@@ -175,6 +211,10 @@ release/ - Release preparation branches"
       print_info "No issue given. Using $issue_fallback."
     elif issue_number=$(_create_parse_issue "$jira_link"); then
       echo "Parsed issue number: $issue_number"
+    elif _create_is_url "$jira_link"; then
+      # A link is never part of the title
+      issue_number="$issue_fallback"
+      print_warning "No issue key found in '$jira_link'. Using $issue_fallback."
     else
       issue_number="$issue_fallback"
       print_warning "No issue key found in '$jira_link'. Using $issue_fallback."
@@ -191,7 +231,7 @@ release/ - Release preparation branches"
     echo "Enter branch title (will be converted to lowercase with dashes):"
     prompt_read " > " branch_title || true
   fi
-  branch_title=$(_create_slugify "$branch_title")
+  branch_title=$(_create_shorten "$(_create_slugify "$branch_title")")
   if [[ -z "$branch_title" ]]; then
     print_error "No branch title provided."
     return 1
@@ -243,7 +283,13 @@ release/ - Release preparation branches"
   local base_branch start_point=""
   if base_branch=$(gb_base_branch); then
     print_info "Fetching latest '$base_branch' from '$remote'..."
+    local new_base
     if git fetch --quiet "$remote" "+refs/heads/$base_branch:refs/remotes/$remote/$base_branch" 2>/dev/null; then
+      start_point="refs/remotes/$remote/$base_branch"
+    elif new_base=$(gb_refresh_base_branch) && [[ "$new_base" != "$base_branch" ]]; then
+      # The remote's default branch was renamed since it was detected
+      print_info "The default branch of '$remote' is now '$new_base' (was '$base_branch')."
+      base_branch="$new_base"
       start_point="refs/remotes/$remote/$base_branch"
     elif git show-ref --verify --quiet "refs/heads/$base_branch"; then
       print_warning "Could not fetch '$base_branch'. Creating the branch from local '$base_branch'."

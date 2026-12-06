@@ -61,6 +61,7 @@ EOF
         case "$1" in
             -a|--all) all=true ;;
             -y|--yes) GITBASH_ASSUME_YES=1 ;;
+            -h|--help) commits --help; return 0 ;;
             -*) print_error "Unknown option '$1'. See 'commits --help'."; return 1 ;;
             *)
                 if [[ -n "$count" ]]; then

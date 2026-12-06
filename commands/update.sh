@@ -28,12 +28,13 @@ Merge the latest base branch (main/master) from the remote into the current bran
 
 Options:
   -p, --push    Push the branch after a successful merge
-  -y, --yes     Don't ask for confirmations
+  -y, --yes     Don't ask: local changes are stashed for the update
   -h, --help    Show this help message
 
 Behavior:
   1. Detects the base branch (GITBASH_BASE_BRANCH, the remote's HEAD, main or master)
   2. With local changes, asks: [c]ommit them, [s]tash them (restored afterwards) or [a]bort
+     (--yes stashes them)
   3. Fetches the base branch and merges '<remote>/<base>' into your branch
   4. Also fast-forwards your local base branch when it isn't checked out anywhere
   5. On conflicts, lists the files and opens your merge tool (GITBASH_MERGE_COMMAND)
@@ -90,6 +91,13 @@ EOF
       print_success "'$base_branch' is up to date."
       return 0
     fi
+    # Not on the remote any more: its default branch was renamed
+    local new_base
+    if [[ -z "$(git ls-remote --heads "$remote" "refs/heads/$base_branch" 2>/dev/null)" ]] &&
+       new_base=$(gb_refresh_base_branch) && [[ "$new_base" != "$base_branch" ]]; then
+      print_error "'$base_branch' is no longer on '$remote': its default branch is now '$new_base'. Run 'switch $new_base'."
+      return 1
+    fi
     print_error "Could not fast-forward '$base_branch'. It has local commits or local changes that block the update."
     return 1
   fi
@@ -103,7 +111,12 @@ EOF
     git status --short
     echo
     local choice="c"
-    gb_choice choice "[c]ommit them, [s]tash them for the update, or [a]bort? (C/s/a):" "csa" "c"
+    if [[ "${GITBASH_ASSUME_YES:-}" == "1" ]]; then
+      # --yes can't write a commit message: stashing loses nothing
+      choice="s"
+    else
+      gb_choice choice "[c]ommit them, [s]tash them for the update, or [a]bort? (C/s/a):" "csa" "c"
+    fi
     case "$choice" in
       c)
         if ! gb_run commit; then
@@ -130,10 +143,18 @@ EOF
   # Fetch and merge
   # -----------------------------
   print_info "Fetching latest '$base_branch' from '$remote'..."
-  if ! git fetch --quiet "$remote" "+refs/heads/$base_branch:refs/remotes/$remote/$base_branch"; then
-    print_error "Could not fetch '$base_branch' from '$remote'."
-    [[ "$stashed" == true ]] && git stash pop --quiet
-    return 1
+  local fetch_err new_base
+  if ! fetch_err=$(git fetch --quiet "$remote" "+refs/heads/$base_branch:refs/remotes/$remote/$base_branch" 2>&1); then
+    # The remote's default branch may have been renamed since it was detected
+    if new_base=$(gb_refresh_base_branch) && [[ "$new_base" != "$base_branch" ]]; then
+      print_info "The default branch of '$remote' is now '$new_base' (was '$base_branch')."
+      base_branch="$new_base"
+    else
+      printf '%s\n' "$fetch_err" | gb_sanitize >&2
+      print_error "Could not fetch '$base_branch' from '$remote'."
+      [[ "$stashed" == true ]] && git stash pop --quiet
+      return 1
+    fi
   fi
 
   # Keep the local base branch current as well (only if it can fast-forward)
@@ -143,7 +164,7 @@ EOF
   fi
 
   print_info "Merging '$remote/$base_branch' into '$current_branch'..."
-  if git merge --no-edit "refs/remotes/$remote/$base_branch"; then
+  if git merge --no-edit -m "$(gb_merge_message "refs/remotes/$remote/$base_branch")" "refs/remotes/$remote/$base_branch"; then
     print_success "'$current_branch' is up to date with '$base_branch'."
   else
     local conflicts

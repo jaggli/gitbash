@@ -137,3 +137,20 @@ status_list() {
     [ ! -e .gitignore ]
     [[ "$output" == *"README.md is tracked"* ]]
 }
+
+@test "a file with a tab in its name is listed but never acted on" {
+    # Windows file names can't contain control characters
+    gb_is_windows_host && skip "no tabs in Windows file names"
+    mkdir notes
+    echo "keep" > notes/keep.txt
+    printf 'x\n' > "$(printf 'notes\tdraft.txt')"
+    run status_list
+    [[ "$output" == *$'notes draft.txt\t!!\t\t'* ]] || false
+
+    # Ctrl-R on it must not delete the directory "notes" (the name up to the tab)
+    fzf_plan "ctrl-r::notes draft.txt" esc
+    run gb_input 'y\n' status
+    [[ "$output" == *"Skipped files with a tab"* ]] || false
+    [ -f notes/keep.txt ]
+    [ -f "$(printf 'notes\tdraft.txt')" ]
+}

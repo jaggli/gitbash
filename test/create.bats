@@ -90,3 +90,42 @@ _tag_unreviewed() {
     [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ]
     [[ "$output" == *"(from origin/main)"* ]]
 }
+
+@test "create follows a renamed default branch" {
+    git -C "$REMOTE" branch -m main trunk
+    git -C "$REMOTE" symbolic-ref HEAD refs/heads/trunk
+    remote_commit trunk trunk.txt "t" "trunk moved"
+    git fetch --quiet --prune origin
+    run gb create --no-push PROJ-1 after rename
+    [ "$status" -eq 0 ]
+    [ -f trunk.txt ]
+    [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/trunk)" ]
+}
+
+@test "issue keys from other issue URLs" {
+    run gb create --no-push "https://acme.atlassian.net/issues/PROJ-123?filter=1" one
+    [ "$(git branch --show-current)" = "feature/PROJ-123-one" ]
+    git switch --quiet main
+    run gb create --no-push "https://linear.app/acme/issue/ENG-42/some-title" two
+    [ "$(git branch --show-current)" = "feature/ENG-42-two" ]
+}
+
+@test "a link without an issue key is not put into the branch name" {
+    run gb create --no-push "https://github.com/acme/repo/issues/12" fix login
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/NOISSUE-fix-login" ]
+}
+
+@test "--no-issue takes a first word like utf-8 as part of the title" {
+    run gb create --no-push utf-8 encoding fix
+    [ "$(git branch --show-current)" = "feature/UTF-8-encoding-fix" ]
+    git switch --quiet main
+    run gb create --no-push -n utf-8 encoding fix
+    [ "$(git branch --show-current)" = "feature/NOISSUE-utf-8-encoding-fix" ]
+}
+
+@test "long titles are cut at a word" {
+    run gb create --no-push PROJ-9 As a user I want to be able to reset my password from the login screen so that I can regain access
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/PROJ-9-as-a-user-i-want-to-be-able-to-reset-my-password-from-the" ]
+}

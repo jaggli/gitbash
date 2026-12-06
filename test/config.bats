@@ -97,7 +97,7 @@ EOF
 
 @test "--config-user writes plain values and excludes the file without touching .gitignore" {
     # Keep all settings (Enter) except the prefix
-    run gb_input 'mine\n\n\n\n\n\n\n\n\n\n\n\n\n' --config-user
+    run gb_input 'mine\n\n\n\n\n\n\n\n\n\n\n\n\n\n' --config-user
     [ "$status" -eq 0 ]
     grep -qx 'GITBASH_CREATE_BRANCH_PREFIX="mine"' .gitbashrc-user
     [ ! -e .gitignore ]
@@ -152,7 +152,7 @@ STUB
 @test "--config on Windows loads the functions in the PowerShell profiles and allows scripts" {
     gb_is_windows_host || skip "not on Windows"
     pwsh_stubs Restricted
-    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\ny\ny\ny\ny\n' --config
+    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n\ny\ny\ny\ny\n' --config
     [ "$status" -eq 0 ]
     for exe in powershell.exe pwsh.exe; do
         [ "$(cat "$PWSH_STUB_DIR/$exe.ps1")" = 'gitbash --init --shell=pwsh | Out-String | Invoke-Expression' ]
@@ -160,7 +160,7 @@ STUB
     done
 
     # Once is enough
-    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n' --config
+    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n\n' --config
     [ "$status" -eq 0 ]
     [[ "$output" == *"PowerShell integration already configured"* ]] || false
     [ "$(wc -l < "$PWSH_STUB_DIR/pwsh.exe.ps1")" -eq 1 ]
@@ -170,7 +170,7 @@ STUB
     gb_is_windows_host || skip "not on Windows"
     pwsh_stubs Restricted
     # Load the functions (y), but press Enter at the execution policy question
-    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\ny\n\ny\n\n' --config
+    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n\ny\n\ny\n\n' --config
     [ "$status" -eq 0 ]
     ! grep -q "Set-ExecutionPolicy" "$PWSH_STUB_DIR/log"
 }
@@ -178,7 +178,7 @@ STUB
 @test "--config on Windows leaves a RemoteSigned execution policy alone" {
     gb_is_windows_host || skip "not on Windows"
     pwsh_stubs RemoteSigned
-    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\ny\ny\n' --config
+    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n\ny\ny\n' --config
     [ "$status" -eq 0 ]
     [ -s "$PWSH_STUB_DIR/pwsh.exe.ps1" ]
     ! grep -q "Set-ExecutionPolicy" "$PWSH_STUB_DIR/log"
@@ -260,3 +260,42 @@ STUB
     [ "$(git branch --show-current)" = "feature/mine/PROJ-1-x" ]
 }
 
+
+@test "a setting in the environment wins over the config files" {
+    echo 'GITBASH_CREATE_BRANCH_PREFIX="global"' > "$HOME/.gitbashrc"
+    echo 'GITBASH_CREATE_BRANCH_PREFIX="user"' > .gitbashrc-user
+    GITBASH_CREATE_BRANCH_PREFIX=env run gb create --no-push PROJ-1 some work
+    [ "$status" -eq 0 ]
+    [ "$(git branch --show-current)" = "feature/env/PROJ-1-some-work" ]
+
+    # An empty variable is not a setting
+    git switch --quiet main
+    GITBASH_CREATE_BRANCH_PREFIX="" run gb create --no-push PROJ-2 more
+    [ "$(git branch --show-current)" = "feature/user/PROJ-2-more" ]
+}
+
+@test "the environment cannot take away branches a repository protects" {
+    echo 'GITBASH_PROTECTED_BRANCHES="staging"' > .gitbashrc
+    git switch --quiet -c staging
+    commit_file s.txt "s" "old" "2020-01-01T00:00:00"
+    git push --quiet -u origin staging 2>/dev/null
+    git switch --quiet main
+    GITBASH_PROTECTED_BRANCHES="main" run gb stale --json
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'"name":"staging"'* ]]
+}
+
+@test "--config-local numbers its questions without gaps" {
+    run gb_input '\n\n\n\n\n\n\n\n\n\n\n\n\n\n' --config-local
+    [[ "$output" == *"4. Push new branches"* ]] || false
+    [[ "$output" == *"5. Theme for delta/bat"* ]] || false
+    [[ "$output" != *"5. Merge tool"* ]]
+}
+
+@test "an invalid GITBASH_HOSTING falls back to auto with a warning" {
+    git remote set-url origin "git@github.com:acme/repo.git"
+    echo 'GITBASH_HOSTING="sourceforge"' > "$HOME/.gitbashrc"
+    run gb pr --print
+    [[ "$output" == *"Invalid GITBASH_HOSTING"* ]] || false
+    [[ "$output" == *"https://github.com/acme/repo/compare/main?expand=1"* ]]
+}
