@@ -14,6 +14,9 @@
 # 'npm stage approve' (needs 2FA; the workflow cannot do it). The next
 # scheduled run (or 'gh workflow run release.yml') sees the version live on npm
 # and publishes the draft release, which creates the vX.Y.Z tag.
+# GitHub runs schedules when it has capacity: this one a few times a day, not
+# every 15 minutes, and not at all after 60 days without activity in the
+# repository. 'gh workflow run release.yml' doesn't wait for it.
 #
 # To re-stage after rejecting a staged version, delete the draft release and
 # re-run the workflow.
@@ -146,7 +149,7 @@ jobs:
             echo "1. Approve the CI run for this pull request (**Approve workflows to run** below): runs for pull requests opened by GitHub Actions wait for a maintainer."
             echo "2. Merge. CI runs again on \`main\` before anything is staged."
             echo "3. Approve v$version on npmjs.com or with \`npm stage approve\` (2FA)."
-            echo "4. Within 15 minutes the GitHub release and the \`v$version\` tag follow (or: \`gh workflow run release.yml\`)."
+            echo "4. Run \`gh workflow run release.yml\`: it publishes the GitHub release and the \`v$version\` tag. (A scheduled run does it too, but GitHub starts those only a few times a day.)"
             echo
             echo "## Changes"
             echo
@@ -204,7 +207,7 @@ jobs:
             echo "### gitbash v$VERSION is staged on npm"
             echo
             echo "Approve it on npmjs.com or with \`npm stage approve\` (2FA)."
-            echo "The GitHub release and tag follow within 15 minutes, or run: \`gh workflow run release.yml\`"
+            echo "Then run \`gh workflow run release.yml\` to publish the GitHub release and tag (a scheduled run does it too, a few times a day)."
           } >> "$GITHUB_STEP_SUMMARY"
 
   finish:
