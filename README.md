@@ -266,12 +266,14 @@ Delete stashes (multi-select with TAB). `-y` skips the confirmation.
 cleanup [-n|--dry-run] [--days=N] [-y|--yes] [--json]
 ```
 
-Find and delete leftover local branches:
+Find and delete leftover local branches and worktrees:
 
-- **[MERGED]** - Changes are in the base branch (also squash merges). Pre-selected if the remote branch is gone or it is older than N days.
+- **[MERGED]** - Changes are in the base branch (also squash merges, and pull requests merged on GitHub if `gh` is installed). Pre-selected if the remote branch is gone or it is older than N days.
 - **[STALE]** - No commits in 7+ days. Pre-selected only if everything is pushed.
 - **[GONE]** - Remote branch deleted but changes not merged (not selected)
 - **[RECENT]** - Recent activity (not selected)
+
+A branch checked out in another worktree is deleted together with that worktree; worktrees without a branch are listed too. Worktrees are pre-selected when merged, clean and no longer used, or when their folder is missing. Removing a worktree with changes or untracked files needs a second confirmation; ignored files (`node_modules`, `.env`) go with the worktree without asking.
 
 Unpushed commits are shown per branch. Deletes with `git branch -d`; force-deleting unmerged work needs a second confirmation. Switches to the base branch first if the current branch is deleted. `--dry-run` lists and `--yes` deletes the pre-selected branches without the picker.
 
@@ -287,7 +289,8 @@ Unpushed commits are shown per branch. Deletes with `git branch -d`; force-delet
     "last_change_relative": "2 weeks ago",
     "category": "merged",
     "preselected": true,
-    "unpushed_commits": 0
+    "unpushed_commits": 0,
+    "worktree": null
   }
 ]
 ```

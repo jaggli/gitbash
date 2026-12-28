@@ -5,4 +5,9 @@ if [[ -n "${GH_STUB_PR_JSON:-}" && " $* " == *" --json "* ]]; then
     printf '%s\n' "$GH_STUB_PR_JSON"
     exit 0
 fi
+# GH_STUB_GRAPHQL is printed as the answer to 'gh api graphql' (after --jq)
+if [[ -n "${GH_STUB_GRAPHQL:-}" && "$*" == "api graphql "* ]]; then
+    printf '%s\n' "$GH_STUB_GRAPHQL"
+    exit 0
+fi
 exit 1

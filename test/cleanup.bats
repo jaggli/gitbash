@@ -94,7 +94,7 @@ json_field() {
     git switch --quiet main
     run gb cleanup --dry-run
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Would delete 1 branch(es)"* ]] || false
+    [[ "$output" == *"Would delete 1 branch(es) or worktree(s)"* ]] || false
     git show-ref --verify --quiet refs/heads/old-pushed
     [ ! -e "$FZF_STUB_LOG" ]
 }
@@ -245,21 +245,156 @@ json_field() {
     git show-ref --verify --quiet refs/heads/foo
 }
 
-@test "a branch checked out in another worktree is not pre-selected and is skipped with the reason" {
-    git switch --quiet -c old-pushed
-    commit_file o.txt "o" "old" "2020-01-01T00:00:00"
-    git push --quiet -u origin old-pushed 2>/dev/null
+# A merged branch, gone on the remote, in the worktree $WT
+merged_worktree() {
+    WT="$BATS_TEST_TMPDIR/wt"
+    git switch --quiet -c feature/wt
+    commit_file wt.txt "w" "worktree work"
+    git push --quiet -u origin feature/wt 2>/dev/null
     git switch --quiet main
-    git worktree add --quiet "$BATS_TEST_TMPDIR/wt" old-pushed
-    [ "$(json_field old-pushed preselected)" = "false" ]
+    git merge --quiet --no-edit feature/wt
+    git push --quiet origin main 2>/dev/null
+    git push --quiet origin --delete feature/wt 2>/dev/null
+    git worktree add --quiet "$WT" feature/wt
+}
 
-    export FZF_STUB_STEP="old-pushed"
+@test "a merged branch in a clean worktree is deleted together with the worktree" {
+    merged_worktree
+    [ "$(json_field feature/wt preselected)" = "true" ]
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+    ! git show-ref --verify --quiet refs/heads/feature/wt
+}
+
+@test "a worktree with untracked files is not pre-selected, and needs a second confirmation" {
+    merged_worktree
+    echo precious > "$WT/untracked.txt"
+    # Also when the user's config hides untracked files
+    git config --global status.showUntrackedFiles no
+    [ "$(json_field feature/wt preselected)" = "false" ]
+    export FZF_STUB_STEP="feature/wt"
     run gb_input 'y\n' cleanup
     [ "$status" -eq 0 ]
-    [[ "$output" == *"(in worktree)"* ]] || fzf_input | grep -q "(in worktree)"
-    [[ "$output" == *"Skipped old-pushed: it is checked out in the worktree"* ]] || false
-    [[ "$output" != *"not merged"* ]] || false
-    git show-ref --verify --quiet refs/heads/old-pushed
+    fzf_input | grep -q "(worktree: has changes)"
+    [[ "$output" == *"?? untracked.txt"* ]] || false
+    [ -e "$WT/untracked.txt" ]
+    git show-ref --verify --quiet refs/heads/feature/wt
+
+    # "y" twice force-removes it
+    run gb_input 'y\ny\n' cleanup
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+    ! git show-ref --verify --quiet refs/heads/feature/wt
+}
+
+@test "a locked worktree is never removed" {
+    merged_worktree
+    git worktree lock "$WT"
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    [ -e "$WT/wt.txt" ]
+    git show-ref --verify --quiet refs/heads/feature/wt
+}
+
+@test "a worktree that contains another worktree is never removed" {
+    merged_worktree
+    echo nested >> .git/info/exclude
+    git worktree add --quiet -b inner "$WT/nested"
+    echo precious > "$WT/nested/untracked.txt"
+    [ "$(json_field feature/wt preselected)" = "false" ]
+    export FZF_STUB_STEP="feature/wt"
+    run gb_input 'y\n' cleanup
+    [[ "$output" == *"Skipped feature/wt"*"contains another worktree"* ]] || false
+    [ -e "$WT/nested/untracked.txt" ]
+}
+
+@test "from a linked worktree, a branch in the main worktree is skipped" {
+    merged_worktree
+    git switch --quiet -c in-main
+    cd "$WT"
+    export FZF_STUB_STEP="in-main"
+    run gb_input 'y\n' cleanup
+    [[ "$output" == *"Skipped in-main"*"main worktree"* ]] || false
+    git show-ref --verify --quiet refs/heads/in-main
+}
+
+@test "a new worktree on an old commit is not pre-selected" {
+    commit_file o.txt "o" "old" "2020-01-01T00:00:00"
+    git push --quiet origin main 2>/dev/null
+    git worktree add --quiet -b fresh "$BATS_TEST_TMPDIR/fresh"
+    git worktree add --quiet --detach "$BATS_TEST_TMPDIR/detached"
+    [ "$(json_field fresh category)" = '"merged"' ]
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    [ -d "$BATS_TEST_TMPDIR/fresh" ]
+    [ -d "$BATS_TEST_TMPDIR/detached" ]
+}
+
+@test "an unused worktree without a branch is removed" {
+    GIT_COMMITTER_DATE="2020-01-01T00:00:00" git worktree add --quiet --detach "$BATS_TEST_TMPDIR/detached"
+    run gb cleanup --json
+    [[ "$output" == *'"name":null'*'"preselected":true'*'/detached"'* ]] || false
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    [ ! -e "$BATS_TEST_TMPDIR/detached" ]
+}
+
+@test "removing a worktree with commits that are on no branch needs a second confirmation" {
+    local wt="$BATS_TEST_TMPDIR/detached"
+    git worktree add --quiet --detach "$wt"
+    (cd "$wt" && commit_file d.txt "d" "only here")
+    export FZF_STUB_STEP="detached"
+    run gb_input 'y\n' cleanup
+    [[ "$output" == *"only here"* ]] || false
+    [ -d "$wt" ]
+    run gb_input 'y\ny\n' cleanup
+    [ ! -e "$wt" ]
+}
+
+@test "a worktree whose folder is missing is cleaned up, unless it has unpushed commits" {
+    git worktree add --quiet --detach "$BATS_TEST_TMPDIR/a"
+    git worktree add --quiet --detach "$BATS_TEST_TMPDIR/b"
+    (cd "$BATS_TEST_TMPDIR/b" && commit_file b.txt "b" "only here")
+    rm -rf "$BATS_TEST_TMPDIR/a" "$BATS_TEST_TMPDIR/b"
+    run gb cleanup --yes
+    [ "$status" -eq 0 ]
+    run git worktree list
+    [[ "$output" != *"/a "* ]] || false
+    [[ "$output" == *"/b "* ]]
+}
+
+# feature/pr is gone on the remote and not merged as far as git can tell
+pr_branch() {
+    git config --global url."$REMOTE".insteadOf "https://github.com/acme/repo.git"
+    git remote set-url origin "https://github.com/acme/repo.git"
+    git switch --quiet -c feature/pr
+    commit_file p.txt "p" "work"
+    git push --quiet -u origin feature/pr 2>/dev/null
+    git push --quiet origin --delete feature/pr 2>/dev/null
+    git switch --quiet main
+}
+
+@test "a branch whose commit is in a pull request merged into the base is merged" {
+    pr_branch
+    export GH_STUB_GRAPHQL="$(git rev-parse feature/pr) main"
+    [ "$(json_field feature/pr category)" = '"merged"' ]
+    [ "$(json_field feature/pr preselected)" = "true" ]
+    [ "$(json_field feature/pr unpushed_commits)" = "0" ]
+    run gb cleanup --yes
+    ! git show-ref --verify --quiet refs/heads/feature/pr
+}
+
+@test "a pull request merged into another branch, or without the local commits, doesn't count" {
+    pr_branch
+    export GH_STUB_GRAPHQL="$(git rev-parse feature/pr) develop"
+    [ "$(json_field feature/pr category)" = '"gone"' ]
+    export GH_STUB_GRAPHQL="$(git rev-parse feature/pr) main"
+    git switch --quiet feature/pr
+    commit_file q.txt "q" "after the merge"
+    git switch --quiet main
+    [ "$(json_field feature/pr category)" = '"gone"' ]
+    [ "$(json_field feature/pr preselected)" = "false" ]
 }
 
 @test "unpushed commits are counted for branches ahead of their remote branch" {
