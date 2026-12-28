@@ -273,7 +273,7 @@ Find and delete leftover local branches and worktrees:
 - **[GONE]** - Remote branch deleted but changes not merged (not selected)
 - **[RECENT]** - Recent activity (not selected)
 
-A branch checked out in another worktree is deleted together with that worktree; worktrees without a branch are listed too. Worktrees are pre-selected when merged, clean and no longer used, or when their folder is missing. Worktrees with changes or untracked files are never removed, but ignored files (`node_modules`, `.env`) go with the worktree.
+A branch checked out in another worktree is deleted together with that worktree; worktrees without a branch are listed too. Worktrees are pre-selected when merged, clean and no longer used, or when their folder is missing. Removing a worktree with changes or untracked files needs a second confirmation; ignored files (`node_modules`, `.env`) go with the worktree without asking.
 
 Unpushed commits are shown per branch. Deletes with `git branch -d`; force-deleting unmerged work needs a second confirmation. Switches to the base branch first if the current branch is deleted. `--dry-run` lists and `--yes` deletes the pre-selected branches without the picker.
 

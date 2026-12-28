@@ -267,7 +267,7 @@ merged_worktree() {
     ! git show-ref --verify --quiet refs/heads/feature/wt
 }
 
-@test "a worktree with untracked files is not pre-selected, and kept when selected" {
+@test "a worktree with untracked files is not pre-selected, and needs a second confirmation" {
     merged_worktree
     echo precious > "$WT/untracked.txt"
     # Also when the user's config hides untracked files
@@ -277,9 +277,15 @@ merged_worktree() {
     run gb_input 'y\n' cleanup
     [ "$status" -eq 0 ]
     fzf_input | grep -q "(worktree: has changes)"
-    [[ "$output" == *"Failed to delete worktree"* ]] || false
+    [[ "$output" == *"?? untracked.txt"* ]] || false
     [ -e "$WT/untracked.txt" ]
     git show-ref --verify --quiet refs/heads/feature/wt
+
+    # "y" twice force-removes it
+    run gb_input 'y\ny\n' cleanup
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+    ! git show-ref --verify --quiet refs/heads/feature/wt
 }
 
 @test "a locked worktree is never removed" {

@@ -122,8 +122,8 @@ Worktrees:
   removed together with the branch. Worktrees without a branch are listed too.
   Pre-selected when merged, without changes or untracked files, and the remote
   branch is gone or the worktree wasn't used for N days; also when its folder is
-  missing. Worktrees with changes, locked worktrees and worktrees that contain
-  another one are never removed. Ignored files (node_modules, .env) are deleted
+  missing. Worktrees with changes are only removed after a separate confirmation
+  (default: no), locked ones and ones that contain another one never. Ignored files (node_modules, .env) are deleted
   with the worktree.
 
 Protected branches (base branch and GITBASH_PROTECTED_BRANCHES) are never listed.
@@ -574,7 +574,7 @@ ${#sorted[@]} entries, $preselect_count pre-selected" \
     printf '%s\n' "$2" | gb_sanitize | sed 's/^/    /' >&2
   }
 
-  local refused=() out
+  local refused=() out changes count
   for entry in "${selected[@]}"; do
     IFS="$sep" read -r preselect label ts branch rel email unpushed wt_path wt_note oid name <<< "$entry"
     if [[ -n "$wt_path" ]]; then
@@ -594,8 +594,24 @@ ${#sorted[@]} entries, $preselect_count pre-selected" \
       fi
       # Without --force, git refuses when there are changes or untracked files
       # (the setting: also when the user's config hides untracked files)
-      if out=$(git -c status.showUntrackedFiles=normal worktree remove "$wt_path" 2>&1); then
+      # LC_ALL=C: the English message is matched below
+      if out=$(LC_ALL=C git -c status.showUntrackedFiles=normal worktree remove "$wt_path" 2>&1); then
         print_success "Removed worktree $wt_path"
+      elif [[ "$out" == *"contains modified or untracked files"* ]]; then
+        print_warning "$wt_path has changes that are not committed. Removing it loses them:"
+        changes=$(git -C "$wt_path" status --short --untracked-files=normal 2>/dev/null)
+        printf '%s\n' "$changes" | head -n 10 | gb_sanitize | sed 's/^/      /'
+        count=$(printf '%s\n' "$changes" | wc -l)
+        [[ "$count" -gt 10 ]] && echo "      ... and $((count - 10)) more"
+        if ! gb_confirm --strict "Force-remove this worktree?" n; then
+          echo "Kept: ${branch:+$branch, }$wt_path" | gb_sanitize
+          continue
+        fi
+        if ! out=$(git worktree remove --force "$wt_path" 2>&1); then
+          _cleanup_report_failure "worktree $wt_path" "$out"
+          continue
+        fi
+        print_success "Force-removed worktree $wt_path"
       else
         _cleanup_report_failure "worktree $wt_path" "$out"
         continue
